@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="UTF-8"><title>Encrypt level-001</title></head>
+<body>
+<pre id="output"></pre>
+<script>
+const out = document.getElementById('output');
+
+async function main() {
+  const passphrase = 'b8b4f241';
+
+  // Level-001 differences from levels_answers_plain.json
+  const differences = [
+    {"id":1,"type":"circle","center":{"x":180,"y":380},"radius":35,"hint":"花丛中移除一朵红花"},
+    {"id":2,"type":"circle","center":{"x":520,"y":280},"radius":28,"hint":"蝴蝶颜色改变"},
+    {"id":3,"type":"polygon","vertices":[{"x":370,"y":640},{"x":420,"y":630},{"x":410,"y":690},{"x":380,"y":700}],"hint":"花园小径旁的工具消失"},
+    {"id":4,"type":"circle","center":{"x":300,"y":250},"radius":28,"hint":"树叶颜色变化"},
+    {"id":5,"type":"circle","center":{"x":420,"y":850},"radius":25,"hint":"小路旁石子消失"}
+  ];
+
+  // 1. PBKDF2 derive 16-byte AES key
+  const enc = new TextEncoder();
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw', enc.encode(passphrase), 'PBKDF2', false, ['deriveBits']
+  );
+  const aesKeyBytes = await crypto.subtle.deriveBits(
+    {name: 'PBKDF2', salt: enc.encode('fd-game-salt'), iterations: 10000, hash: 'SHA-256'},
+    keyMaterial, 128
+  );
+
+  // 2. Import as AES-CBC key
+  const aesKey = await crypto.subtle.importKey(
+    'raw', aesKeyBytes, {name: 'AES-CBC'}, false, ['encrypt']
+  );
+
+  // 3. Random offsetSeed (32-bit)
+  const offsetSeedBytes = crypto.getRandomValues(new Uint8Array(4));
+  let offsetSeed = 0;
+  for (let i = 0; i < 4; i++) offsetSeed = (offsetSeed << 8) | offsetSeedBytes[i];
+  offsetSeed = offsetSeed >>> 0; // unsigned
+
+  // 4. HMAC-SHA256 for offsets
+  async function hmac256(keyStr, data) {
+    const hmacKey = await crypto.subtle.importKey(
+      'raw', enc.encode(keyStr),
+      {name: 'HMAC', hash: 'SHA-256'}, false, ['sign']
+    );
+    const sig = await crypto.subtle.sign('HMAC', hmacKey, enc.encode(data));
+    return new Uint8Array(sig);
+  }
+
+  const oxHmac = await hmac256(String(offsetSeed), 'x');
+  const oyHmac = await hmac256(String(offsetSeed), 'y');
+  const ox = (oxHmac[0] << 8) | oxHmac[1];
+  const oy = (oyHmac[0] << 8) | oyHmac[1];
+
+  // 5. Apply coordinate offset
+  const MAX_COORD = 65536;
+  const shifted = differences.map(r => {
+    const s = {...r};
+    if (r.type === 'circle' && r.center) {
+      s.center = {x: (r.center.x + ox) % MAX_COORD, y: (r.center.y + oy) % MAX_COORD};
+    }
+    if (r.type === 'polygon' && r.vertices) {
+      s.vertices = r.vertices.map(v => ({x: (v.x + ox) % MAX_COORD, y: (v.y + oy) % MAX_COORD}));
+    }
+    return s;
+  });
+
+  // 6. AES-128-CBC encrypt
+  const iv = crypto.getRandomValues(new Uint8Array(16));
+  const plaintext = enc.encode(JSON.stringify(shifted));
+  const ciphertext = await crypto.subtle.encrypt(
+    {name: 'AES-CBC', iv}, aesKey, plaintext
+  );
+
+  // 7. Build envelope
+  function btoaSafe(bytes) {
+    let binary = '';
+    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+    return btoa(binary);
+  }
+
+  const envelope = {
+    ciphertext: btoaSafe(new Uint8Array(ciphertext)),
+    iv: btoaSafe(iv),
+    offsetSeed: String(offsetSeed),
+    version: 1
+  };
+
+  const result = JSON.stringify(envelope);
+  out.textContent = result;
+  document.title = 'DONE';
+}
+main().catch(e => { out.textContent = 'ERROR: ' + e.message; });
+</script>
+</body>
+</html>

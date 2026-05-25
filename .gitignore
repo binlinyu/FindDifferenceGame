@@ -1,0 +1,20 @@
+# 明文答案数据 — 严禁提交到版本控制
+levels_answers_plain.json
+
+# 构建产物
+levels_encrypted.json
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# 临时文件
+*.pyc
+__pycache__/

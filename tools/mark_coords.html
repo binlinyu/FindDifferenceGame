@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>找不同 — 标注 & 生成</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#1a1a2e;color:#eee;font-family:'Segoe UI',sans-serif;height:100vh;display:flex;flex-direction:column}
+#topbar{padding:8px 14px;background:#16213e;display:flex;gap:8px;align-items:center;flex-shrink:0}
+#topbar select{padding:6px 10px;border-radius:5px;background:#0d0d1a;color:#eee;border:1px solid #333;font-size:13px}
+#topbar button{padding:7px 14px;border:none;border-radius:5px;cursor:pointer;font-size:13px;background:#0f3460;color:#eee;white-space:nowrap}
+#topbar button:hover{background:#1a4a7a}
+#topbar button.green{background:#2d6a4f}
+#topbar button.green:hover{background:#40916c}
+#topbar span{color:#888;font-size:12px;margin-left:auto}
+#main{flex:1;display:flex;flex-direction:column;overflow:hidden}
+#row-top{display:flex;height:16vh;min-height:70px;flex-shrink:0}
+#row-bottom{flex:1;min-height:0;position:relative}
+#panel-orig img,#panel-marked img{opacity:.55}
+.panel{flex:1;display:flex;align-items:center;justify-content:center;overflow:hidden;position:relative;background:#0d0d1a;border:1px solid #2a2a4a}
+.panel img{max-width:100%;max-height:100%;object-fit:contain}
+.panel canvas{max-width:100%;max-height:100%}
+.panel .label{position:absolute;top:6px;left:8px;background:rgba(0,0,0,.6);color:#aaa;font-size:11px;padding:2px 8px;border-radius:3px;pointer-events:none}
+#log{height:48px;padding:6px 14px;background:#0d0d1a;font-size:11px;color:#7fdbca;font-family:monospace;overflow-y:auto;white-space:pre-wrap;flex-shrink:0}
+</style>
+</head>
+<body>
+
+<div id="topbar">
+  <span style="color:#aaa;font-size:13px">关卡:</span>
+  <select id="levelSelect">
+    <option value="001">001</option><option value="002">002</option><option value="003">003</option>
+    <option value="004">004</option><option value="005">005</option><option value="006">006</option>
+    <option value="007">007</option><option value="008">008</option><option value="009">009</option>
+    <option value="010">010</option><option value="011">011</option><option value="012">012</option>
+    <option value="013">013</option><option value="014">014</option><option value="015">015</option>
+    <option value="016">016</option><option value="017">017</option><option value="018">018</option>
+    <option value="019">019</option><option value="020">020</option>
+  </select>
+  <button id="btnUndo">↩ 撤销</button>
+  <button id="btnClear">✕ 清空</button>
+  <button class="green" id="btnGen">确认生成</button>
+  <span id="info"></span>
+</div>
+
+<div id="main">
+  <div id="row-top">
+    <div class="panel" id="panel-orig"><div class="label">original</div><img id="imgOrig"></div>
+    <div class="panel" id="panel-marked"><div class="label">altered_marked</div><img id="imgMarked"></div>
+  </div>
+  <div id="row-bottom">
+    <div class="panel" id="panel-altered"><div class="label">altered — 在此拖拽画框</div><canvas id="canvas"></canvas></div>
+  </div>
+</div>
+<div id="log"></div>
+
+<script>
+const canvas=document.getElementById('canvas'),ctx=canvas.getContext('2d');
+const imgOrig=document.getElementById('imgOrig'),imgMarked=document.getElementById('imgMarked');
+const levelSelect=document.getElementById('levelSelect'),logEl=document.getElementById('log'),infoEl=document.getElementById('info');
+
+let imgAltered=null,imgW=0,imgH=0,dispW=0,dispH=0;
+let rects=[],dragging=false,dragStart=null;
+let existingMeta={name:'待填写',difficulty:1,timeLimit:100,hintCount:1,images:{original:'',altered:''}};
+
+function log(m){logEl.textContent=m;logEl.scrollTop=logEl.scrollHeight}
+
+// ═══════════════════════════════════════════
+// 加载
+// ═══════════════════════════════════════════
+async function loadLevel(n){
+  const lid=`level-${n}`,base=`/assets/images/levels/${lid}`;
+  log(`加载 ${lid}...`);infoEl.textContent='';
+  rects=[];
+
+  // 三张图
+  const loadImg=(url,imgEl,fallback)=>{const p=new Promise(r=>{imgEl.onload=()=>r(imgEl);imgEl.onerror=()=>r(null);imgEl.src=url});setTimeout(()=>r(null),5000);return p};
+  const orig=await loadImg(`${base}/original.jpg`,imgOrig);
+  const marked=await loadImg(`${base}/altered_marked.jpg`,imgMarked);
+  const altered=await new Promise(r=>{const i=new Image();i.onload=()=>r(i);i.onerror=()=>r(null);i.src=`${base}/altered.jpg`;setTimeout(()=>r(null),5000)});
+  if(!altered){log('❌ 未找到 altered.jpg');return}
+  imgAltered=altered;imgW=altered.naturalWidth;imgH=altered.naturalHeight;
+
+  // 读现有 JS 保留元数据
+  try{const r=await fetch(`/src/data/levels/${lid}.js`);if(r.ok){const t=await r.text();
+    const m=t.match(/name:\s*'([^']*)'/);if(m)existingMeta.name=m[1];
+    const d=t.match(/difficulty:\s*(\d+)/);if(d)existingMeta.difficulty=parseInt(d[1]);
+    const tl=t.match(/timeLimit:\s*(\d+)/);if(tl)existingMeta.timeLimit=parseInt(tl[1]);
+    const hc=t.match(/hintCount:\s*(\d+)/);if(hc)existingMeta.hintCount=parseInt(hc[1]);
+  }}catch(_){}
+
+  fitCanvas();draw();log(`✓ ${lid} — ${imgW}×${imgH} | ${existingMeta.name}`);
+  infoEl.textContent=`${rects.length} 个差异`;
+}
+
+levelSelect.addEventListener('change',()=>loadLevel(levelSelect.value));
+loadLevel(levelSelect.value);
+
+// ═══════════════════════════════════════════
+// 画布 & 框
+// ═══════════════════════════════════════════
+function fitCanvas(){
+  const panel=document.getElementById('panel-altered');
+  const mw=panel.clientWidth-8,mh=panel.clientHeight-8;
+  let w=imgW,h=imgH;
+  if(w>mw){h=h*mw/w;w=mw}if(h>mh){w=w*mh/h;h=mh}
+  dispW=Math.round(w);dispH=Math.round(h);
+  canvas.width=dispW;canvas.height=dispH;
+}
+function toImg(mx,my){return{x:Math.round(mx/dispW*imgW),y:Math.round(my/dispH*imgH)}}
+function draw(){
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  if(imgAltered)ctx.drawImage(imgAltered,0,0,dispW,dispH);
+  const sx=dispW/imgW,sy=dispH/imgH;
+  rects.forEach((r,i)=>{
+    const x1=r.x1*sx,y1=r.y1*sy,x2=r.x2*sx,y2=r.y2*sy;
+    ctx.strokeStyle='#ff3355';ctx.lineWidth=3;ctx.strokeRect(x1,y1,x2-x1,y2-y1);
+    ctx.strokeStyle='#fff';ctx.lineWidth=1;ctx.strokeRect(x1-2,y1-2,x2-x1+4,y2-y1+4);
+    ctx.fillStyle='#fff';ctx.fillRect(x1+3,y1+3,18,14);
+    ctx.fillStyle='#d00';ctx.font='bold 11px monospace';ctx.textAlign='center';ctx.fillText(i+1,x1+12,y1+13);
+  });
+}
+canvas.addEventListener('mousedown',e=>{if(!imgAltered)return;const r=canvas.getBoundingClientRect();dragStart=toImg(e.clientX-r.left,e.clientY-r.top);dragging=true})
+canvas.addEventListener('mousemove',e=>{if(!dragging||!imgAltered)return;const r=canvas.getBoundingClientRect(),p=toImg(e.clientX-r.left,e.clientY-r.top);draw();ctx.strokeStyle='#ff3355';ctx.lineWidth=2;ctx.setLineDash([4,4]);ctx.strokeRect(dragStart.x*dispW/imgW,dragStart.y*dispH/imgH,(p.x-dragStart.x)*dispW/imgW,(p.y-dragStart.y)*dispH/imgH);ctx.setLineDash([])})
+canvas.addEventListener('mouseup',e=>{if(!dragging||!imgAltered)return;dragging=false;const r=canvas.getBoundingClientRect(),p=toImg(e.clientX-r.left,e.clientY-r.top);const b={x1:Math.min(dragStart.x,p.x),y1:Math.min(dragStart.y,p.y),x2:Math.max(dragStart.x,p.x),y2:Math.max(dragStart.y,p.y)};if(Math.abs(b.x2-b.x1)<8||Math.abs(b.y2-b.y1)<8)return;rects.push(b);draw();infoEl.textContent=`${rects.length} 个差异`})
+document.getElementById('btnUndo').addEventListener('click',()=>{if(rects.length){rects.pop();draw();infoEl.textContent=`${rects.length} 个差异`}})
+document.getElementById('btnClear').addEventListener('click',()=>{rects=[];draw();infoEl.textContent='0 个差异'})
+window.addEventListener('resize',()=>{if(imgAltered){fitCanvas();draw()}})
+
+// ═══════════════════════════════════════════
+// 加密
+// ═══════════════════════════════════════════
+const PASS='a3f97c2e1b4d8e6f',SALT='fd-game-salt',ITERS=10000,MAX_C=65536,VER=1;
+function b64(b){let s='';new Uint8Array(b).forEach(v=>s+=String.fromCharCode(v));return btoa(s)}
+async function pbkdf2(){const e=new TextEncoder(),km=await crypto.subtle.importKey('raw',e.encode(PASS),'PBKDF2',false,['deriveKey']);return crypto.subtle.deriveKey({name:'PBKDF2',salt:e.encode(SALT),iterations:ITERS,hash:'SHA-256'},km,{name:'AES-CBC',length:128},false,['encrypt'])}
+async function dOff(seed,axis){const e=new TextEncoder(),k=await crypto.subtle.importKey('raw',e.encode(seed),{name:'HMAC',hash:'SHA-256'},false,['sign']),s=await crypto.subtle.sign('HMAC',k,e.encode(axis)),b=new Uint8Array(s);return(b[0]<<8)|b[1]}
+async function encrypt(diffs){const seed=Math.floor(Math.random()*4294967296),offs=String(seed),ox=await dOff(offs,'x'),oy=await dOff(offs,'y');const sd=diffs.map(d=>{const s={id:d.id,type:d.type};if(d.type==='circle'){s.center={x:(d.center.x+ox)%MAX_C,y:(d.center.y+oy)%MAX_C};s.radius=d.radius}else{s.vertices=d.vertices.map(v=>({x:(v.x+ox)%MAX_C,y:(v.y+oy)%MAX_C}))}return s});const p=new TextEncoder().encode(JSON.stringify(sd)),k=await pbkdf2(),iv=crypto.getRandomValues(new Uint8Array(16)),ct=await crypto.subtle.encrypt({name:'AES-CBC',iv},k,p);return JSON.stringify({ciphertext:b64(ct),iv:b64(iv),offsetSeed:offs,version:VER})}
+
+// ═══════════════════════════════════════════
+// 生成
+// ═══════════════════════════════════════════
+document.getElementById('btnGen').addEventListener('click',async()=>{
+  if(rects.length===0){log('❌ 请先在 altered 上拖拽框出差异');return}
+  const n=levelSelect.value,lid=`level-${n}`;
+  // ★ 归一化为百分比坐标（0-10000 整数空间），与分辨率无关
+  const diffs=rects.map((r,i)=>({id:i+1,type:'polygon',vertices:[{x:Math.round(r.x1/imgW*10000),y:Math.round(r.y1/imgH*10000)},{x:Math.round(r.x2/imgW*10000),y:Math.round(r.y1/imgH*10000)},{x:Math.round(r.x2/imgW*10000),y:Math.round(r.y2/imgH*10000)},{x:Math.round(r.x1/imgW*10000),y:Math.round(r.y2/imgH*10000)}]}));
+  log(`⚡ 加密 ${lid} — ${diffs.length} 个差异（百分比坐标）...`);
+  let enc;
+  try{enc=await encrypt(diffs)}catch(e){log(`❌ 加密失败: ${e}`);return}
+
+  const m=existingMeta;
+  const js=`export default {\n  id: '${lid}',\n  name: '${m.name}',\n  difficulty: ${m.difficulty},\n  timeLimit: ${m.timeLimit},\n  hintCount: ${m.hintCount},\n\n  images: {\n    original: '${lid}/original.jpg',\n    altered: '${lid}/altered.jpg',\n  },\n\n  differencesEncrypted: '${enc.replace(/'/g,"\\'")}',\n  totalDifferences: ${diffs.length},\n};\n`;
+
+  try{
+    const r=await fetch(`/src/data/levels/${lid}.js`,{method:'PUT',body:js});
+    if(r.ok){log(`✅ ${lid}.js 已写入 — ${diffs.length} 个差异`);infoEl.textContent=`✅ ${diffs.length} 个差异已生成`}
+    else{log(`❌ 写入失败: ${r.status}`)}
+  }catch(e){log(`❌ 网络错误: ${e}`)}
+});
+</script>
+</body>
+</html>

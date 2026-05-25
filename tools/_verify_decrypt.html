@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="UTF-8"><title>Verify level-001 decryption</title></head>
+<body>
+<pre id="output">Running decryption verification...</pre>
+<script>
+const out = document.getElementById('output');
+
+async function main() {
+  // --- Same decryption logic as src/core/crypto.js ---
+
+  const passphrase = 'b8b4f241'; // from fragments: a3f9 XOR 1b4d = b8b4, 7c2e XOR 8e6f = f241
+  const PBKDF2_SALT = 'fd-game-salt';
+  const PBKDF2_ITERATIONS = 10000;
+  const MAX_COORD = 65536;
+
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+
+  // The encrypted value from level-001.js
+  const encrypted = '{"ciphertext":"/480HSSDPcmCFp0DInrMHeF47eg0kLA77uDOzxJlkHUsM0E7CDM0NnQwEt4+9KNXIJc/5eeeX3TLdqYsbU4A7w2NCeoVjMUTnb/UT6EXhnwTBFcRN78MmATT8/OocDuxU41gBDrUlLVrx2VllCX27P47pkSRnD07VYta4L3xnOl5Nsbqv+sAS6yAQeT7r2gLd0FC9o6T1f4whW5gMjLgXUFdE44Se7QxCyoLklb1MK/NdMSPnHML/hpFyLQnxCbsZxgApK4Vx9l9B/5GA9Ns1GQRnvtSLFOR1dhNC+VpIlF0umx9wasdGxb9pC692QL9hBKm+5F9JID7Z4NK4GhgjD5ThFvMRX3QQ/9Fjdl3FYEvOqzIyCi0qHALVC33ucX0S8Htll29b6tjRAPkwfyUVFjO5SZ2WZ0y1AnnIAv5iD31rzK9Z5E4RCbrUidsGrbtPD09xdfqqhuer2SXlqWp2s+VAM3KcPw0Gnch45G04+ftoONSYov//2sNwyGyXd6n22XfZCMP303DeF0Y2CnAfq3AZGTc+x6WbGMDpvlmb7V6mWQO7zl/X/NqPB3xqu/xHiiQeJxc6VxmbdssLnyQyWmAUv8WEaecwnL2X8h/+f9ZQtQSUZe/IPxQmMC1Hz4dOTE8IG4rAzVSwpYZjBL+Ixgnxb7xAN8wzyoDBEE71iqpO0niSTp694alTqdjmW918fekNhEhv7vvC1QCUkSk8kmQotD+4UHqqwU9pUUZa4AA4GZStlyx+a9/e0aKmKb4EjuJaAUp6XWXWLergiCjlM+OgYUwDa4bCvcSONlpTK1HmVfbJUOERp7oSH8SBV0p6dJVtD7caBkUe2ZZOEgAg==","iv":"C060YV7PofxN2TRDDzp/wg==","offsetSeed":"1266634401","version":1}';
+
+  // Expected plaintext (from levels_answers_plain.json)
+  const expected = [
+    { id: 1, type: 'circle',  center: { x: 180, y: 380 }, radius: 35, hint: '花丛中移除一朵红花' },
+    { id: 2, type: 'circle',  center: { x: 520, y: 280 }, radius: 28, hint: '蝴蝶颜色改变' },
+    { id: 3, type: 'polygon', vertices: [{ x: 370, y: 640 }, { x: 420, y: 630 }, { x: 410, y: 690 }, { x: 380, y: 700 }], hint: '花园小径旁的工具消失' },
+    { id: 4, type: 'circle',  center: { x: 300, y: 250 }, radius: 28, hint: '树叶颜色变化' },
+    { id: 5, type: 'circle',  center: { x: 420, y: 850 }, radius: 25, hint: '小路旁石子消失' },
+  ];
+
+  let log = '';
+
+  try {
+    // --- Step 1: PBKDF2 derive key ---
+    log += '[1/5] PBKDF2 key derivation...\n';
+    const keyMaterial = await crypto.subtle.importKey(
+      'raw', enc.encode(passphrase), 'PBKDF2', false, ['deriveKey']
+    );
+    const aesKey = await crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt: enc.encode(PBKDF2_SALT), iterations: PBKDF2_ITERATIONS, hash: 'SHA-256' },
+      keyMaterial,
+      { name: 'AES-CBC', length: 128 },
+      false,
+      ['decrypt']
+    );
+    log += '  OK\n';
+
+    // --- Step 2: Unpack envelope ---
+    log += '[2/5] Unpacking EncryptedLevelData...\n';
+    const envelope = JSON.parse(encrypted);
+    log += `  ciphertext length: ${envelope.ciphertext.length}\n`;
+    log += `  iv: ${envelope.iv}\n`;
+    log += `  offsetSeed: ${envelope.offsetSeed}\n`;
+    log += `  version: ${envelope.version}\n`;
+
+    // --- Step 3: Decode Base64 ---
+    log += '[3/5] Base64 decoding and AES-CBC decryption...\n';
+    function b64dec(b64) {
+      return Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+    }
+    const ivBytes = b64dec(envelope.iv);
+    const ctBytes = b64dec(envelope.ciphertext);
+
+    // --- Step 4: AES-CBC decrypt ---
+    const plainBuf = await crypto.subtle.decrypt(
+      { name: 'AES-CBC', iv: ivBytes }, aesKey, ctBytes
+    );
+    const shiftedJson = dec.decode(plainBuf);
+    const shifted = JSON.parse(shiftedJson);
+    log += '  OK (decrypted ' + shifted.length + ' regions)\n';
+
+    // --- Step 5: HMAC-SHA256 offset reversal ---
+    log += '[4/5] HMAC-SHA256 offset reversal...\n';
+    async function hmac256(keyStr, dataStr) {
+      const hkey = await crypto.subtle.importKey(
+        'raw', enc.encode(keyStr), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']
+      );
+      return new Uint8Array(await crypto.subtle.sign('HMAC', hkey, enc.encode(dataStr)));
+    }
+    const oxSig = await hmac256(envelope.offsetSeed, 'x');
+    const oySig = await hmac256(envelope.offsetSeed, 'y');
+    const ox = (oxSig[0] << 8) | oxSig[1];
+    const oy = (oySig[0] << 8) | oySig[1];
+    log += `  offsetX = ${ox}, offsetY = ${oy}\n`;
+
+    // Remove offset
+    const decrypted = shifted.map(r => {
+      const restored = { ...r };
+      if (r.type === 'circle' && r.center) {
+        restored.center = {
+          x: (r.center.x - ox + MAX_COORD) % MAX_COORD,
+          y: (r.center.y - oy + MAX_COORD) % MAX_COORD,
+        };
+      }
+      if (r.type === 'polygon' && r.vertices) {
+        restored.vertices = r.vertices.map(v => ({
+          x: (v.x - ox + MAX_COORD) % MAX_COORD,
+          y: (v.y - oy + MAX_COORD) % MAX_COORD,
+        }));
+      }
+      return restored;
+    });
+
+    // --- Verify ---
+    log += '\n[5/5] Coordinate comparison:\n';
+    let allMatch = true;
+    for (let i = 0; i < expected.length; i++) {
+      const e = expected[i];
+      const d = decrypted[i];
+      let match = true;
+      let detail = '';
+
+      if (e.type !== d.type) { match = false; detail = 'type mismatch'; }
+      else if (e.type === 'circle') {
+        if (e.center.x !== d.center.x || e.center.y !== d.center.y || e.radius !== d.radius) {
+          match = false;
+          detail = `expected center(${e.center.x},${e.center.y}) r=${e.radius}, got center(${d.center.x},${d.center.y}) r=${d.radius}`;
+        }
+      } else if (e.type === 'polygon') {
+        if (e.vertices.length !== d.vertices.length) { match = false; detail = 'vertex count mismatch'; }
+        else {
+          for (let j = 0; j < e.vertices.length; j++) {
+            if (e.vertices[j].x !== d.vertices[j].x || e.vertices[j].y !== d.vertices[j].y) {
+              match = false;
+              detail = `vertex[${j}] expected(${e.vertices[j].x},${e.vertices[j].y}) got(${d.vertices[j].x},${d.vertices[j].y})`;
+              break;
+            }
+          }
+        }
+      }
+      log += `  diff #${e.id} (${e.type}): ${match ? 'MATCH' : 'MISMATCH'} ${detail}\n`;
+      if (!match) allMatch = false;
+    }
+
+    log += allMatch
+      ? '\n=== VERIFICATION PASSED: all coordinates match! ==='
+      : '\n=== VERIFICATION FAILED: coordinate mismatches found ===';
+
+  } catch (err) {
+    log += '\nERROR: ' + err.message + '\n' + err.stack;
+  }
+
+  out.textContent = log;
+}
+main();
+</script>
+</body>
+</html>
