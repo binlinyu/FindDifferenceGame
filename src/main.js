@@ -5,57 +5,123 @@
  */
 
 import HomeScene from './scenes/homeScene';
+import WorldScene from './scenes/worldScene';
 import GameScene from './scenes/gameScene';
 import ResultScene from './scenes/resultScene';
 
 import { registerLevel } from './core/levelManager';
+import { startBGM } from './core/platformAPI';
+import l1_1 from './data/levels/chapter-1/level-1';
+import l1_2 from './data/levels/chapter-1/level-2';
+import l1_3 from './data/levels/chapter-1/level-3';
+import l1_4 from './data/levels/chapter-1/level-4';
+import l1_5 from './data/levels/chapter-1/level-5';
+import l1_6 from './data/levels/chapter-1/level-6';
+import l1_7 from './data/levels/chapter-1/level-7';
+import l1_8 from './data/levels/chapter-1/level-8';
+import l1_9 from './data/levels/chapter-1/level-9';
+import l1_10 from './data/levels/chapter-1/level-10';
+import l1_11 from './data/levels/chapter-1/level-11';
+import l1_12 from './data/levels/chapter-1/level-12';
+import l2_1 from './data/levels/chapter-2/level-1';
+import l2_2 from './data/levels/chapter-2/level-2';
+import l2_3 from './data/levels/chapter-2/level-3';
+import l2_4 from './data/levels/chapter-2/level-4';
+import l2_5 from './data/levels/chapter-2/level-5';
+import l2_6 from './data/levels/chapter-2/level-6';
+import l2_7 from './data/levels/chapter-2/level-7';
+import l2_8 from './data/levels/chapter-2/level-8';
+import l2_9 from './data/levels/chapter-2/level-9';
+import l2_10 from './data/levels/chapter-2/level-10';
+import l2_11 from './data/levels/chapter-2/level-11';
+import l2_12 from './data/levels/chapter-2/level-12';
 
-// ---- 注册关卡数据 ----
-import level001 from './data/levels/level-001';
-import level002 from './data/levels/level-002';
-import level003 from './data/levels/level-003';
-import level004 from './data/levels/level-004';
-import level005 from './data/levels/level-005';
-import level006 from './data/levels/level-006';
-import level007 from './data/levels/level-007';
-import level008 from './data/levels/level-008';
-import level009 from './data/levels/level-009';
-import level010 from './data/levels/level-010';
-import level011 from './data/levels/level-011';
-import level012 from './data/levels/level-012';
-import level013 from './data/levels/level-013';
-import level014 from './data/levels/level-014';
-import level015 from './data/levels/level-015';
-import level016 from './data/levels/level-016';
-import level017 from './data/levels/level-017';
-import level018 from './data/levels/level-018';
-import level019 from './data/levels/level-019';
-import level020 from './data/levels/level-020';
 
-registerLevel('level-001', level001);
-registerLevel('level-002', level002);
-registerLevel('level-003', level003);
-registerLevel('level-004', level004);
-registerLevel('level-005', level005);
-registerLevel('level-006', level006);
-registerLevel('level-007', level007);
-registerLevel('level-008', level008);
-registerLevel('level-009', level009);
-registerLevel('level-010', level010);
-registerLevel('level-011', level011);
-registerLevel('level-012', level012);
-registerLevel('level-013', level013);
-registerLevel('level-014', level014);
-registerLevel('level-015', level015);
-registerLevel('level-016', level016);
-registerLevel('level-017', level017);
-registerLevel('level-018', level018);
-registerLevel('level-019', level019);
-registerLevel('level-020', level020);
+// ---- 第一章 萌宠乐园 ----
+import ch1_l1 from './data/levels/chapter-1/level-1';
+import ch1_l2 from './data/levels/chapter-1/level-2';
+import ch1_l3 from './data/levels/chapter-1/level-3';
+import ch1_l4 from './data/levels/chapter-1/level-4';
+import ch1_l5 from './data/levels/chapter-1/level-5';
+import ch1_l6 from './data/levels/chapter-1/level-6';
+import ch1_l7 from './data/levels/chapter-1/level-7';
+import ch1_l8 from './data/levels/chapter-1/level-8';
+import ch1_l9 from './data/levels/chapter-1/level-9';
+import ch1_l10 from './data/levels/chapter-1/level-10';
+import ch1_l11 from './data/levels/chapter-1/level-11';
+import ch1_l12 from './data/levels/chapter-1/level-12';
+
+// ---- 第二章 蔬菜小镇 ----
+import ch2_l1 from './data/levels/chapter-2/level-1';
+import ch2_l2 from './data/levels/chapter-2/level-2';
+import ch2_l3 from './data/levels/chapter-2/level-3';
+import ch2_l4 from './data/levels/chapter-2/level-4';
+import ch2_l5 from './data/levels/chapter-2/level-5';
+import ch2_l6 from './data/levels/chapter-2/level-6';
+import ch2_l7 from './data/levels/chapter-2/level-7';
+import ch2_l8 from './data/levels/chapter-2/level-8';
+import ch2_l9 from './data/levels/chapter-2/level-9';
+import ch2_l10 from './data/levels/chapter-2/level-10';
+import ch2_l11 from './data/levels/chapter-2/level-11';
+import ch2_l12 from './data/levels/chapter-2/level-12';
+
+// ---- 第三章 妙趣小镇 ----
+import ch3_l1 from './data/levels/chapter-3/level-1';
+import ch3_l2 from './data/levels/chapter-3/level-2';
+import ch3_l3 from './data/levels/chapter-3/level-3';
+import ch3_l4 from './data/levels/chapter-3/level-4';
+import ch3_l5 from './data/levels/chapter-3/level-5';
+import ch3_l6 from './data/levels/chapter-3/level-6';
+import ch3_l7 from './data/levels/chapter-3/level-7';
+import ch3_l8 from './data/levels/chapter-3/level-8';
+import ch3_l9 from './data/levels/chapter-3/level-9';
+import ch3_l10 from './data/levels/chapter-3/level-10';
+import ch3_l11 from './data/levels/chapter-3/level-11';
+import ch3_l12 from './data/levels/chapter-3/level-12';
+
+
 
 // ---- Canvas + 屏幕信息 ----
 // 写入 GameGlobal，所有场景通过 theme.js 的 sw()/sh()/baseEdge() 读取
 
+
+registerLevel('chapter-1/level-1', l1_1);
+registerLevel('chapter-1/level-2', l1_2);
+registerLevel('chapter-1/level-3', l1_3);
+registerLevel('chapter-1/level-4', l1_4);
+registerLevel('chapter-1/level-5', l1_5);
+registerLevel('chapter-1/level-6', l1_6);
+registerLevel('chapter-1/level-7', l1_7);
+registerLevel('chapter-1/level-8', l1_8);
+registerLevel('chapter-1/level-9', l1_9);
+registerLevel('chapter-1/level-10', l1_10);
+registerLevel('chapter-1/level-11', l1_11);
+registerLevel('chapter-1/level-12', l1_12);
+registerLevel('chapter-2/level-1', l2_1);
+registerLevel('chapter-2/level-2', l2_2);
+registerLevel('chapter-2/level-3', l2_3);
+registerLevel('chapter-2/level-4', l2_4);
+registerLevel('chapter-2/level-5', l2_5);
+registerLevel('chapter-2/level-6', l2_6);
+registerLevel('chapter-2/level-7', l2_7);
+registerLevel('chapter-2/level-8', l2_8);
+registerLevel('chapter-2/level-9', l2_9);
+registerLevel('chapter-2/level-10', l2_10);
+registerLevel('chapter-2/level-11', l2_11);
+registerLevel('chapter-2/level-12', l2_12);
+
+registerLevel('chapter-3/level-1', ch3_l1);
+registerLevel('chapter-3/level-2', ch3_l2);
+registerLevel('chapter-3/level-3', ch3_l3);
+registerLevel('chapter-3/level-4', ch3_l4);
+registerLevel('chapter-3/level-5', ch3_l5);
+registerLevel('chapter-3/level-6', ch3_l6);
+registerLevel('chapter-3/level-7', ch3_l7);
+registerLevel('chapter-3/level-8', ch3_l8);
+registerLevel('chapter-3/level-9', ch3_l9);
+registerLevel('chapter-3/level-10', ch3_l10);
+registerLevel('chapter-3/level-11', ch3_l11);
+registerLevel('chapter-3/level-12', ch3_l12);
 let ctx = null;
 
 // ---- 主类 ----
@@ -94,6 +160,7 @@ export default class Main {
       console.error('[Main] FATAL: getContext("2d") returned null');
       throw new Error('Cannot get 2D context');
     }
+    ctx.scale(GameGlobal.DPR || 1, GameGlobal.DPR || 1);
 
     console.log('[Main] Canvas:', canvas.width + 'x' + canvas.height,
       'safe:', GameGlobal.SAFE_TOP + '/' + GameGlobal.SAFE_BOTTOM,
@@ -112,6 +179,7 @@ export default class Main {
    * 启动：进入首页
    */
   _boot() {
+    startBGM();
     this.switchTo('home');
     this._startLoop();
   }
@@ -132,6 +200,9 @@ export default class Main {
     switch (sceneName) {
       case 'home':
         this.currentScene = new HomeScene();
+        break;
+      case 'world':
+        this.currentScene = new WorldScene(params);
         break;
       case 'game':
         this.currentScene = new GameScene(params);

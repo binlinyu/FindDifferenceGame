@@ -12,7 +12,7 @@
  *
  * ## 数据流
  *
- *   关卡进入 → loadLevelData(levelData) [async，解密 + 缓存]
+ *   关卡进入 → loadLevelData(levelData) [sync，解密 + 缓存]
  *   玩家点击 → validateClick(x, y, levelData, foundSet) [sync，命中测试]
  *   关卡退出 → unloadLevel(levelId) [清除缓存]
  *
@@ -79,16 +79,12 @@ const readyLevels = new Set();
 // 密钥管理
 // ============================================================================
 
-/** @type {CryptoKey|null} */
+/** @type {Uint8Array|null} */
 let cryptoKey = null;
 
-/**
- * 获取解密密钥（惰性初始化 + 缓存）。
- * @returns {Promise<CryptoKey>}
- */
-async function resolveKey() {
+function resolveKey() {
   if (!cryptoKey) {
-    cryptoKey = await getKey();
+    cryptoKey = getKey();
   }
   return cryptoKey;
 }
@@ -213,7 +209,7 @@ function testHit(clickX, clickY, diff) {
  * @param {object} levelData - 关卡数据对象（level-xxx.js 的 default export）
  * @returns {Promise<import('./crypto.js').DifferenceRegion[]>} 解密后的差异区域数组
  */
-export async function loadLevelData(levelData) {
+export function loadLevelData(levelData) {
   const levelId = levelData.id;
 
   // 已缓存，直接返回
@@ -232,8 +228,8 @@ export async function loadLevelData(levelData) {
   }
 
   // 真实解密
-  const key = await resolveKey();
-  const diffs = await decrypt(encrypted, key);
+  const key = resolveKey();
+  const diffs = decrypt(encrypted, key);
 
   diffCache.set(levelId, diffs);
   readyLevels.add(levelId);
@@ -336,7 +332,7 @@ export function findHit(clickX, clickY, diffs, foundSet) {
  * @param {object} levelData - 关卡数据对象（需含 id 字段）
  * @returns {Promise<import('./crypto.js').DifferenceRegion[]>} 差异区域明文数组
  */
-export async function getDifferences(levelData) {
+export function getDifferences(levelData) {
   const cached = diffCache.get(levelData.id);
   if (cached) return cached;
   return loadLevelData(levelData);

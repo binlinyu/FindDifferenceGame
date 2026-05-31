@@ -1,16 +1,19 @@
 // 抖音小游戏入口
+import Main from './src/main';
+
 var _canvas = tt.createCanvas();
 var _sysInfo = tt.getSystemInfoSync();
-_canvas.width = _sysInfo.windowWidth;
-_canvas.height = _sysInfo.windowHeight;
+var _dpr = _sysInfo.pixelRatio || 1;
+_canvas.width = _sysInfo.windowWidth * _dpr;
+_canvas.height = _sysInfo.windowHeight * _dpr;
 
 GameGlobal.canvas = _canvas;
+GameGlobal.DPR = _dpr;
 
 // ★ 侧边栏复访监听 — 必须在入口尽早注册，审核强制要求
 try {
   tt.onShow(function(res) {
     console.log('[game.js] tt.onShow, scene:', res && res.scene);
-    // 场景值 021036 = 抖音首页侧边栏
     if (res && res.scene === '021036') {
       tt.setStorageSync('sidebar_launch', true);
       console.log('[game.js] sidebar launch detected — reward flag set');
@@ -22,5 +25,4 @@ try {
 
 console.log('[game.js] Canvas:', _canvas.width + 'x' + _canvas.height);
 
-import Main from './src/main';
 new Main(_canvas, _sysInfo);

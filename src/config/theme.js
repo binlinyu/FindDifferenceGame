@@ -71,6 +71,25 @@ export const MIN_TOUCH = 44;
 /** 过滤非法数值，替换为 fallback */
 export function guard(v, fb) { fb = fb || 0; return isFinite(v) ? v : fb; }
 
+export function drawBgPaws(ctx, W, H) {
+  var paws = [[0.05,0.08],[0.18,0.06],[0.38,0.12],[0.55,0.05],[0.72,0.1],[0.88,0.07],[0.95,0.18],[0.1,0.3],[0.3,0.25],[0.55,0.28],[0.75,0.22],[0.92,0.32],[0.08,0.72],[0.22,0.85],[0.38,0.78],[0.55,0.88],[0.72,0.75],[0.85,0.9],[0.95,0.78],[0.12,0.95],[0.2,0.38],[0.4,0.35],[0.68,0.35],[0.85,0.38],[0.05,0.5],[0.22,0.5],[0.42,0.5],[0.62,0.5],[0.82,0.5],[0.35,0.62]];
+  for (var i = 0; i < paws.length; i++) {
+    var p = paws[i];
+    ctx.save();
+    ctx.globalAlpha = 0.22;
+    ctx.fillStyle = '#C49A6C';
+    ctx.translate(W * p[0], H * p[1]);
+    ctx.rotate(i * 0.6);
+    var sz = 18 + (i % 3) * 6;
+    ctx.beginPath(); ctx.arc(0, sz*0.2, sz*0.2, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(-sz*0.3, -sz*0.25, sz*0.1, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(-sz*0.1, -sz*0.32, sz*0.08, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(sz*0.1, -sz*0.32, sz*0.08, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(sz*0.3, -sz*0.25, sz*0.1, 0, Math.PI*2); ctx.fill();
+    ctx.restore();
+  }
+}
+
 export function roundRect(ctx, x, y, w, h, r) {
   ctx.beginPath();
   ctx.moveTo(x + r, y);

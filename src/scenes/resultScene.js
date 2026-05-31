@@ -2,8 +2,8 @@
  * 结算页 — 明信片卡片风格
  */
 
-import { baseEdge, sw, sh, clamp, C, roundRect } from '../config/theme';
-import { getProgress } from '../core/platformAPI';
+import { baseEdge, sw, sh, clamp, C, roundRect, drawBgPaws } from '../config/theme';
+import { getProgress, saveHighScore } from '../core/platformAPI';
 
 export default class ResultScene {
   constructor(params) {
@@ -20,6 +20,10 @@ export default class ResultScene {
     this.levelId = params.levelId || 'level-001';
     this.levelNum = params.levelNum || 1;
 
+    this.speedScore = params.speedScore || 0;
+    this.hitScore = params.hitScore || 0;
+    this.bonusScore = params.bonusScore || 0;
+    this._firstScore = 0;
     this.buttons = [];
     this._animT = 0;
     this._animating = true;
@@ -29,11 +33,11 @@ export default class ResultScene {
 
   init() {
     this._progress = getProgress();
-    var levelId = 'level-' + String(this.levelNum).padStart(3, '0');
-    var prev = this._progress.highScores || {};
-    var curHigh = prev[levelId] || 0;
-    if (this.score > curHigh) { prev[levelId] = this.score; this._progress.highScores = prev; }
-    this._bestScore = Math.max(curHigh, this.score);
+    var levelId = this.levelId;
+    var curHigh = (this._progress.highScores || {})[levelId] || 0;
+    if (this.score > curHigh) { curHigh = this.score; saveHighScore(levelId, this.score); }
+    this._bestScore = curHigh;
+    this._firstScore = (this._progress.firstScores || {})[levelId] || this.score;
     this._animT = 0;
     this._animating = true;
     this._lastTs = Date.now();
@@ -52,22 +56,23 @@ export default class ResultScene {
   render(ctx) {
     var B = baseEdge(), W = sw(), H = sh();
     ctx.fillStyle = '#FFF8F0'; ctx.fillRect(0, 0, W, H);
+    drawBgPaws(ctx, W, H);
 
     var cx = W / 2;
 
     // 卡片尺寸
     var cardW = W * 0.84, cardX = (W - cardW) / 2;
     var titleSize = clamp(Math.round(B * 0.085), 28, 42);
-    var starSize = clamp(Math.round(B * 0.05), 28, 36);
-    var infoSize = clamp(Math.round(B * 0.022), 13, 17);
+    var starSize = clamp(Math.round(B * 0.1), 40, 64);
+    var infoSize = clamp(Math.round(B * 0.024), 14, 18);
     var btnW = Math.round(cardW * 0.7);
     var btnH = clamp(Math.round(B * 0.065), 42, 54);
-    var btnGap = 10;
+    var btnGap = 24;
 
     // 内容高度
     var pawDecoH = 18; // 顶部爪印装饰
     var padV = 20;
-    var contentH = pawDecoH + titleSize + 8 + starSize + 8 + infoSize*3 + 8 + (btnH + btnGap) * 3 + padV * 2;
+    var contentH = pawDecoH + titleSize + 16 + starSize + 14 + infoSize*4 + 14*3 + 20 + (btnH + btnGap) * 3 + padV * 2;
     var cardH = Math.min(contentH, H * 0.85);
 
     // 滑入动画：卡片从屏幕底滑上
@@ -112,40 +117,33 @@ export default class ResultScene {
     ctx.fillStyle = this.won ? C.success : C.primary;
     ctx.font = 'bold ' + titleSize + 'px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText(this.won ? '🎉 恭喜通关！' : '😢 时间到', cx, cy);
-    cy += titleSize / 2 + 8;
+    cy += titleSize / 2 + 16;
 
-    // ⭐ 星级（7档视觉：0, 半, 1, 1半, 2, 2半, 3）
-    if (this.won && this.stars >= 0) {
-      var starMap7 = [
-        [0,0,0],       // ☆☆☆
-        [0.5,0,0],     // ⭑☆☆  (半星)
-        [1,0,0],       // ★☆☆
-        [1,0.5,0],     // ★⭑☆
-        [1,1,0],       // ★★☆
-        [1,1,0.5],     // ★★⭑
-        [1,1,1]        // ★★★
-      ];
-      var fills = starMap7[Math.min(6, Math.max(0, this.stars))];
-      var starR = starSize / 2, starGap = 8;
-      var totalW = starR * 2 * 3 + starGap * 2;
-      var sx = cx - totalW / 2 + starR;
-      for (var si = 0; si < 3; si++) {
-        var f = fills[si];
-        this._drawStar(ctx, sx + si * (starR * 2 + starGap), cy, starR, f);
-      }
-      cy += starSize / 2 + 8;
+    // ⭐ 四档文字星星
+    if (this.won) {
+      var starLabels = ['☆☆☆', '★☆☆', '★★☆', '★★★'];
+      ctx.fillStyle = '#C49A6C'; ctx.font = starSize + 'px Arial';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(starLabels[this.stars] || '☆☆☆', cx, cy);
+      cy += starSize / 2 + 14;
     }
 
     // 数据行
+    var lineGap = infoSize + 14;
     ctx.fillStyle = '#8B7B6B'; ctx.font = infoSize + 'px Arial'; ctx.textBaseline = 'middle';
-    var min = Math.floor(this.timeUsed / 60), sec = this.timeUsed % 60;
-    ctx.fillText('⏱ 用时 ' + min + ':' + (sec < 10 ? '0' : '') + sec + (this.addTime > 0 ? ' (+' + this.addTime + ')' : ''), cx, cy);
-    cy += infoSize + 4;
-    ctx.fillText('🎯 准确率 ' + this.accuracy + '%', cx, cy);
-    cy += infoSize + 4;
-    if (this.won) ctx.fillText('🔥 评分 ' + this.score + ' 分', cx, cy);
-    else ctx.fillText('🔍 找到 ' + this.found + '/' + this.total, cx, cy);
-    cy += infoSize + 12;
+    if (this.won) {
+      var min = Math.floor(this.timeUsed / 60), sec = this.timeUsed % 60;
+      ctx.fillText('⏱ 用时 ' + min + ':' + (sec < 10 ? '0' : '') + sec + (this.addTime > 0 ? ' (+' + this.addTime + ')' : ''), cx, cy); cy += lineGap;
+      ctx.fillText('🎯 准确率 ' + this.accuracy + '%', cx, cy); cy += lineGap;
+      ctx.fillStyle = C.text; ctx.font = 'bold ' + (infoSize + 4) + 'px Arial';
+      ctx.fillText('🔥 综合评分 ' + this.score + ' 分', cx, cy); cy += lineGap;
+      ctx.fillStyle = '#8B7B6B'; ctx.font = infoSize + 'px Arial';
+      ctx.fillText('🎯 首次评分 ' + this._firstScore + ' 分', cx, cy); cy += lineGap;
+      ctx.fillText('🏆 最高评分 ' + this._bestScore + ' 分', cx, cy); cy += infoSize + 12;
+    } else {
+      ctx.fillText('🔍 找到 ' + this.found + '/' + this.total, cx, cy);
+      cy += lineGap;
+    }
 
     // 药丸按钮
     this.buttons = [];
@@ -174,31 +172,6 @@ export default class ResultScene {
       this.buttons.push({ id: d.id, x: bx, y: by, w: btnW, h: btnH });
       cy += btnH + btnGap;
     }
-  }
-
-  _drawStar(ctx, x, y, r, fill) {
-    var pts = [];
-    for (var i = 0; i < 10; i++) {
-      var a = Math.PI / 2 * 3 + i * Math.PI / 5;
-      var d = i % 2 === 0 ? r : r * 0.38;
-      pts.push(x + Math.cos(a) * d, y - Math.sin(a) * d);
-    }
-    function drawPath() {
-      ctx.beginPath(); ctx.moveTo(pts[0], pts[1]);
-      for (var j = 2; j < pts.length; j += 2) ctx.lineTo(pts[j], pts[j + 1]);
-      ctx.closePath();
-    }
-
-    if (fill >= 1) {
-      drawPath(); ctx.fillStyle = '#C49A6C'; ctx.fill();
-    } else if (fill > 0) {
-      ctx.save(); drawPath(); ctx.clip();
-      ctx.fillStyle = '#C49A6C'; ctx.fill(); ctx.restore();
-    }
-
-    drawPath();
-    ctx.strokeStyle = '#C49A6C'; ctx.lineWidth = 1.5; ctx.lineJoin = 'round';
-    ctx.stroke();
   }
 
   destroy() { tt.offTouchStart(this._onTouch); }

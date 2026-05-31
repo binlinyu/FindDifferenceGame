@@ -2,10 +2,10 @@
  * 游戏主场景
  */
 
-import { baseEdge, sw, sh, clamp, guard, C } from '../config/theme';
+import { baseEdge, sw, sh, clamp, guard, C, drawBgPaws } from '../config/theme';
 import { getLevel } from '../core/levelManager';
 import { loadLevelData, findHit, isAllFound } from '../core/validator';
-import { showRewardVideoAd, vibrateShort, vibrateLong, saveProgress } from '../core/platformAPI';
+import { showRewardVideoAd, vibrateShort, vibrateLong, saveProgress, saveFirstScore, playHitSound, playMissSound, playCompleteSound, playTimeUpSound, isBgmOn, toggleBgm } from '../core/platformAPI';
 // HINT_COOLDOWN removed — hint has no limits now
 
 var IMG_W = 375, IMG_H = 300;
@@ -35,6 +35,9 @@ export default class GameScene {
     this.layout = null;
 
     this.hintHighlightId = -1; this.hintHighlightEnd = 0;
+    this._victoryCountdown = 0;
+    this._particles = [];
+    this._flashStart = -1;
 
     this._btns = [];
     this._backBounds = null;
@@ -54,7 +57,7 @@ export default class GameScene {
     if (!this.levelData) { GameGlobal.main.switchTo('home'); return; }
 
     try { this.differences = await loadLevelData(this.levelData); this._diffsNormalized = false; this._denormalizeIfReady(); }
-    catch (e) { this.differences = this._makeDiffs(this.levelData.totalDifferences || 3); this._diffsNormalized = true; }
+    catch (e) { console.error('[init] loadLevelData failed:', e.message); return; }
 
     this.totalTime = this.levelData.timeLimit; this.timeLeft = this.totalTime;
     this.totalClicks = 0; this._comboCount = 0; this._comboAnim = -1;
@@ -67,26 +70,28 @@ export default class GameScene {
     this._ready = true;
   }
 
-  _makeDiffs(n) { var iw = this._imgW || IMG_W, ih = this._imgH || IMG_H; var r = []; for (var i = 1; i <= n; i++) r.push({ id: i, type: 'circle', center: { x: Math.floor(iw * 0.08 + Math.random() * iw * 0.84), y: Math.floor(ih * 0.06 + Math.random() * ih * 0.88) }, radius: Math.floor(Math.min(iw, ih) * 0.04 + Math.random() * Math.min(iw, ih) * 0.06) }); return r; }
-
   // ★ 将百分比坐标（0-10000）反归一化为实际图片像素坐标
   _denormalizeDiffs() {
     if (!this.differences) return;
     var iw = this._imgW, ih = this._imgH, scale = 10000;
+    var result = [];
     for (var i = 0; i < this.differences.length; i++) {
       var d = this.differences[i];
+      var r = { id: d.id, type: d.type };
       if (d.type === 'circle' && d.center) {
-        d.center.x = d.center.x / scale * iw;
-        d.center.y = d.center.y / scale * ih;
-        d.radius = d.radius / scale * Math.min(iw, ih);
+        r.center = { x: d.center.x / scale * iw, y: d.center.y / scale * ih };
+        r.radius = d.radius / scale * Math.min(iw, ih);
       } else if (d.type === 'polygon' && d.vertices) {
+        r.vertices = [];
         for (var j = 0; j < d.vertices.length; j++) {
-          d.vertices[j].x = d.vertices[j].x / scale * iw;
-          d.vertices[j].y = d.vertices[j].y / scale * ih;
+          r.vertices.push({ x: d.vertices[j].x / scale * iw, y: d.vertices[j].y / scale * ih });
         }
       }
+      result.push(r);
     }
+    this.differences = result;
     this._diffsNormalized = true;
+    if (result.length > 0) console.log('[diffs] denormalized, first center: x=' + Math.round((result[0].vertices?result[0].vertices[0].x+result[0].vertices[2].x:result[0].center.x*2)/2) + ' y=' + Math.round((result[0].vertices?result[0].vertices[0].y+result[0].vertices[2].y:result[0].center.y*2)/2));
   }
 
   _denormalizeIfReady() {
@@ -105,6 +110,18 @@ export default class GameScene {
     for (var mi = this.missHearts.length - 1; mi >= 0; mi--) { var m = this.missHearts[mi]; m.age += dt * 1000; if (m.phase === 'full' && m.age >= 100) { m.phase = 'split'; m.age = 0; } if (m.phase === 'split') { m.splitX += 80 * dt; m.alpha = Math.max(0, 1 - m.age / 200); if (m.age >= 200) this.missHearts.splice(mi, 1); } }
     if (this._comboAnim >= 0) { this._comboAnim += dt * 1000; if (this._comboAnim > 200) this._comboAnim = -1; }
     if (this.hintHighlightId >= 0 && now >= this.hintHighlightEnd) this.hintHighlightId = -1;
+    if (this.timeLeft <= 10 && this.timeLeft > 0 && this._flashStart < 0) this._flashStart = now;
+    if (this.timeLeft > 10) this._flashStart = -1;
+    if (this._victoryCountdown > 0) {
+      this._victoryCountdown -= dt * 1000;
+      for (var pi = this._particles.length - 1; pi >= 0; pi--) {
+        var pt = this._particles[pi];
+        pt.x += pt.vx; pt.vy += 0.08; pt.y += pt.vy;
+        pt.rot += pt.vr;
+        if (pt.y > sh() + 40) this._particles.splice(pi, 1);
+      }
+      if (this._victoryCountdown <= 0) this._endGame(true);
+    }
   }
 
   render(ctx) {
@@ -112,13 +129,54 @@ export default class GameScene {
     var bg = ctx.createRadialGradient(W * 0.4, H * 0.15, 0, W / 2, H / 2, Math.max(W, H));
     bg.addColorStop(0, '#FFF8F0'); bg.addColorStop(0.7, '#FDE8D4'); bg.addColorStop(1, '#F5DCC3');
     ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+    drawBgPaws(ctx, W, H);
 
     if (!this._ready) { this._drawPawLoading(ctx, W, H); return; }
 
     this._renderImages(ctx);
     try { this._renderMarkers(ctx); } catch(e) {}
     this._renderHearts(ctx);
-    try { this._renderBgPaws(ctx, W, H); } catch(e) {}
+    this._renderHeartProgress(ctx);
+    if (this._victoryCountdown > 0) {
+      var p = Math.max(0, 1 - this._victoryCountdown / 2000);  // 0→1
+      // 撒花
+      for (var pi = 0; pi < this._particles.length; pi++) {
+        var pt = this._particles[pi];
+        ctx.save(); ctx.translate(pt.x, pt.y); ctx.rotate(pt.rot);
+        ctx.font = pt.sz + 'px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(pt.emoji, 0, 0);
+        ctx.restore();
+      }
+      ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, 0, W, H);
+      // 从计时位置飞到画面中心
+      var L2 = this.layout;
+      var barX2 = (sw() - L2.barW) / 2;
+      var fromX = barX2 + L2.barW / 2, fromY = L2.barTop + L2.barH / 2;
+      var toY = H / 2;
+      var ease = 1 - Math.pow(1 - p, 2);  // easeOutQuad
+      var cx2 = fromX + (W / 2 - fromX) * ease;
+      var cy2 = fromY + (toY - fromY) * ease;
+      var fontFace = "'PingFang SC','Microsoft YaHei',sans-serif";
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.globalAlpha = Math.min(1, p * 3);
+      ctx.shadowColor = 'rgba(0,0,0,0.3)'; ctx.shadowBlur = 8;
+      // 第一行：时间（先显示）
+      var used = Math.floor(this.totalTime - this.timeLeft);
+      ctx.globalAlpha = Math.min(1, p * 3) * 0.85;
+      var sz1 = Math.round(18 + 42 * ease);
+      ctx.font = 'bold ' + sz1 + 'px ' + fontFace;
+      ctx.strokeStyle = '#FFF'; ctx.lineWidth = 4;
+      ctx.strokeText(used + 's', cx2, cy2 - 45);
+      ctx.fillStyle = '#FF3333'; ctx.fillText(used + 's', cx2, cy2 - 45);
+      // 第二行：🎉 好眼力！🎉
+      var sz2 = Math.round(14 + 36 * ease);
+      ctx.font = 'bold ' + sz2 + 'px ' + fontFace;
+      ctx.strokeStyle = '#FFF'; ctx.lineWidth = 4; ctx.lineJoin = 'round';
+      ctx.strokeText('🎉 好眼力！🎉', cx2, cy2 + 35);
+      ctx.fillStyle = '#FF3333'; ctx.fillText('🎉 好眼力！🎉', cx2, cy2 + 35);
+      ctx.shadowBlur = 0;
+      ctx.globalAlpha = 1;
+    }
     this._renderInfoBar(ctx);
     if (this.isEnded) this._renderEnd(ctx);
   }
@@ -162,22 +220,26 @@ export default class GameScene {
   _computeLayout() {
     var W = sw(), H = sh(), safe = sysInfo.safeArea || {};
     var safeTop = safe.top || 0, safeBot = safe.bottom || H;
-    var menuBottom = menuLayout ? menuLayout.bottom : 0;
-    var barTop = Math.max(safeTop, menuBottom);
-    var barH = 56;
+    var barH = 44;
     var framePad = 6;
     var imgW = W - framePad * 2;
     var imgX = framePad;
-    var imgTop = barTop + barH;
     var imgBot = safeBot;
-    // ★ 使用实际图片尺寸计算布局，避免图片拉伸导致坐标偏移
     var useW = this._imgW || IMG_W;
     var useH = this._imgH || IMG_H;
     var scale = imgW / useW;
     var dw = imgW, dh = useH * scale, ox = imgX;
-    var topY = imgTop, botY = imgTop + dh;
+    var imgGap = 0;
+    var totalH = dh * 2 + imgGap;
+    var availH = imgBot - safeTop - barH - 20;
+    if (availH < totalH) { availH = totalH; }
+    var padTop = (availH - totalH) / 2;
+    var topY = safeTop + barH + 20 + padTop - 30;
+    var botY = topY + dh + imgGap;
+    var barTop = topY - barH - 20;
     this.layout = { displayW: dw, displayH: dh, scale: scale, imgAreaX: imgX, imgAreaW: imgW, top: { ox: ox, oy: topY }, bottom: { ox: ox, oy: botY }, barTop: barTop, barW: imgW, barH: barH };
     this._coordScale = useW / dw;
+    console.log('[layout] screen=' + W + 'x' + H + ' img=' + useW + 'x' + useH + ' display=' + dw + 'x' + dh + ' coordScale=' + this._coordScale + ' barTop=' + barTop + ' topY=' + topY);
   }
 
   _renderImages(ctx) {
@@ -222,19 +284,19 @@ export default class GameScene {
   _heartBezier(ctx) { ctx.moveTo(0,6); ctx.bezierCurveTo(-6,-2,-20,-10,-12,-20); ctx.bezierCurveTo(-4,-30,0,-22,0,-14); ctx.bezierCurveTo(0,-22,4,-30,12,-20); ctx.bezierCurveTo(20,-10,6,-2,0,6); ctx.closePath(); }
 
   _drawOutlineHeart(ctx, x, y, size, alpha) {
-    ctx.save(); ctx.globalAlpha = (alpha != null ? alpha : 1); ctx.shadowColor = 'rgba(232,115,90,0.5)'; ctx.shadowBlur = 6;
-    ctx.strokeStyle = '#E8735A'; ctx.lineWidth = 1.5; ctx.translate(x, y); ctx.scale(size / 20, size / 20);
+    ctx.save(); ctx.globalAlpha = (alpha != null ? alpha : 1); ctx.shadowColor = 'rgba(255,51,51,0.5)'; ctx.shadowBlur = 6;
+    ctx.strokeStyle = '#FF3333'; ctx.lineWidth = 2; ctx.translate(x, y); ctx.scale(size / 20, size / 20);
     ctx.beginPath(); this._heartBezier(ctx); ctx.stroke(); ctx.shadowBlur = 0; ctx.restore();
   }
   _drawFilledHeart(ctx, x, y, size, alpha) {
-    ctx.save(); ctx.globalAlpha = (alpha != null ? alpha : 1); ctx.shadowColor = 'rgba(232,115,90,0.3)'; ctx.shadowBlur = 4;
-    ctx.fillStyle = '#E8735A'; ctx.translate(x, y); ctx.scale(size / 20, size / 20);
+    ctx.save(); ctx.globalAlpha = (alpha != null ? alpha : 1); ctx.shadowColor = 'rgba(255,51,51,0.3)'; ctx.shadowBlur = 4;
+    ctx.fillStyle = '#FF3333'; ctx.translate(x, y); ctx.scale(size / 20, size / 20);
     ctx.beginPath(); this._heartBezier(ctx); ctx.fill(); ctx.shadowBlur = 0; ctx.restore();
   }
 
   _renderHearts(ctx) {
-    for (var i = 0; i < this.hitHearts.length; i++) { var h = this.hitHearts[i]; this._drawOutlineHeart(ctx, h.sx, h.sy, 20 * h.scale, 1); }
-    for (var j = 0; j < this.missHearts.length; j++) { var m = this.missHearts[j]; if (m.phase === 'full') { this._drawFilledHeart(ctx, m.sx, m.sy, 20, 1); } else { ctx.save(); ctx.beginPath(); ctx.rect(m.sx - 14 - m.splitX, m.sy - 20, 20, 30); ctx.clip(); this._drawFilledHeart(ctx, m.sx - m.splitX, m.sy, 20, m.alpha); ctx.restore(); ctx.save(); ctx.beginPath(); ctx.rect(m.sx + m.splitX, m.sy - 20, 20, 30); ctx.clip(); this._drawFilledHeart(ctx, m.sx + m.splitX, m.sy, 20, m.alpha); ctx.restore(); } }
+    for (var i = 0; i < this.hitHearts.length; i++) { var h = this.hitHearts[i]; this._drawOutlineHeart(ctx, h.sx, h.sy, 28 * h.scale, 1); }
+    for (var j = 0; j < this.missHearts.length; j++) { var m = this.missHearts[j]; if (m.phase === 'full') { this._drawFilledHeart(ctx, m.sx, m.sy, 28, 1); } else { ctx.save(); ctx.beginPath(); ctx.rect(m.sx - 18 - m.splitX, m.sy - 28, 26, 38); ctx.clip(); this._drawFilledHeart(ctx, m.sx - m.splitX, m.sy, 28, m.alpha); ctx.restore(); ctx.save(); ctx.beginPath(); ctx.rect(m.sx + m.splitX, m.sy - 28, 26, 38); ctx.clip(); this._drawFilledHeart(ctx, m.sx + m.splitX, m.sy, 28, m.alpha); ctx.restore(); } }
   }
 
   _drawPawLoading(ctx, W, H) {
@@ -243,10 +305,23 @@ export default class GameScene {
     ctx.fillStyle = '#C49A6C'; ctx.font = '14px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('宠物来了...', cx, cy + 40);
   }
 
-  _renderBgPaws(ctx, W, H) {
-    if (!this.layout) return;
-    var pp = [[W*0.15,H*0.88,20,0.06],[W*0.55,H*0.92,16,0.04],[W*0.8,H*0.78,22,0.05],[W*0.25,H*0.95,14,0.03]];
-    for (var i = 0; i < pp.length; i++) { var p = pp[i]; ctx.save(); ctx.fillStyle = 'rgba(180,140,120,' + p[3] + ')'; ctx.translate(p[0], p[1]); ctx.rotate(i * 0.5); var sz = p[2]; ctx.beginPath(); ctx.arc(0, sz*0.25, sz*0.25, 0, Math.PI*2); ctx.fill(); ctx.beginPath(); ctx.arc(-sz*0.35, -sz*0.3, sz*0.12, 0, Math.PI*2); ctx.fill(); ctx.beginPath(); ctx.arc(-sz*0.12, -sz*0.38, sz*0.1, 0, Math.PI*2); ctx.fill(); ctx.beginPath(); ctx.arc(sz*0.12, -sz*0.38, sz*0.1, 0, Math.PI*2); ctx.fill(); ctx.beginPath(); ctx.arc(sz*0.35, -sz*0.3, sz*0.12, 0, Math.PI*2); ctx.fill(); ctx.restore(); }
+  // ---- 心形进度条 ----
+
+  _renderHeartProgress(ctx) {
+    if (!this.layout || !this.levelData) return;
+    var total = this.levelData.totalDifferences;
+    var found = this.foundSet.size;
+    var bx = sw() / 2, by = this.layout.bottom.oy + this.layout.displayH + 30;
+    var gap = 10, size = 40;
+    var totalW = total * (size + gap) - gap;
+    var startX = bx - totalW / 2 + size / 2;
+    ctx.fillStyle = '#E8735A';
+    ctx.font = size + 'px Arial';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (var i = 0; i < total; i++) {
+      ctx.fillText(i < found ? '❤' : '♡', startX + i * (size + gap), by);
+    }
   }
 
   // ---- 信息栏（单行悬浮条） ----
@@ -255,7 +330,7 @@ export default class GameScene {
     if (!this.layout) return;
     var L = this.layout, B = baseEdge();
     var barW = sw() * 0.94, barX = (sw() - barW) / 2;
-    var barTop = L.barTop, barH = 48, barR = 20, cy = barTop + barH / 2;
+    var barTop = L.barTop, barH = L.barH, barR = barH / 2, cy = barTop + barH / 2;
 
     ctx.fillStyle = 'rgba(255,240,230,0.85)';
     ctx.beginPath(); ctx.moveTo(barX + barR, barTop); ctx.lineTo(barX + barW - barR, barTop);
@@ -269,37 +344,43 @@ export default class GameScene {
     ctx.strokeStyle = 'rgba(200,160,120,0.15)'; ctx.lineWidth = 1; ctx.stroke();
     ctx.shadowColor = 'transparent'; ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
 
-    var pad = 12, fsData = clamp(Math.round(B * 0.038), 16, 22);
+    var fsData = clamp(Math.round(B * 0.038), 16, 22);
 
-    // ↩ 返回
-    var backX = barX + pad;
+    // ↩ 返回（1/4）
+    var backX = barX + barW / 8 - 8;
     ctx.strokeStyle = '#A0887A'; ctx.lineWidth = 2; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
     ctx.beginPath(); ctx.moveTo(backX + 16, cy); ctx.lineTo(backX, cy); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(backX + 6, cy - 8); ctx.lineTo(backX, cy); ctx.lineTo(backX + 6, cy + 8); ctx.stroke();
     this._backBounds = { cx: backX + 8, cy: cy, r: 16 };
 
-    // ⏱ 计时（可点击加时）
-    var timerX = barX + barW * 0.28;
+    // ⏱ 计时（2/4）
+    var timerX = barX + barW * 3 / 8;
     var min = Math.floor(this.timeLeft / 60), sec = Math.floor(this.timeLeft % 60);
     var timeStr = '⏱ ' + min + ':' + (sec < 10 ? '0' : '') + sec;
-    ctx.fillStyle = this.timeLeft <= 10 ? '#E8735A' : '#5D4037';
-    ctx.font = 'bold ' + fsData + 'px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(timeStr, timerX, cy);
+    var timerColor = this.timeLeft <= 10 ? '#E8735A' : '#5D4037';
+    var flashElapsed = this._flashStart > 0 ? Date.now() - this._flashStart : 9999;
+    var isBlinking = flashElapsed < 3000 && this.timeLeft <= 10;
+    if (!isBlinking || Math.floor(Date.now() / 300) % 2 === 0) {
+      ctx.fillStyle = isBlinking ? '#E8735A' : timerColor;
+      ctx.font = 'bold ' + fsData + 'px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(timeStr, timerX, cy);
+    }
     this._timerBounds = { cx: timerX, cy: cy, r: 40 };
 
-    // 🔍 剩余
-    var remainX = barX + barW * 0.58;
-    ctx.fillStyle = '#5D4037'; ctx.font = fsData + 'px Arial';
-    ctx.fillText('🔍 ' + (this.levelData.totalDifferences - this.foundSet.size), remainX, cy);
+    // 💡 提示（3/4）
+    var hintR = 20, hintCX = barX + barW * 5 / 8, hintCY = cy;
+    ctx.fillStyle = '#A0887A'; ctx.font = '22px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('💡', hintCX, hintCY + 1);
 
-    // 💡 提示（唯一彩色）
-    var hintR = 20, hintCX = barX + barW - pad - hintR, hintCY = cy;
-    ctx.fillStyle = '#FF8C7A'; ctx.beginPath(); ctx.arc(hintCX, hintCY, hintR, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#FFFFFF'; ctx.beginPath(); ctx.arc(hintCX, hintCY - 3, 8, Math.PI * 1.15, Math.PI * 1.85);
-    ctx.lineTo(hintCX - 4, hintCY + 8); ctx.lineTo(hintCX + 4, hintCY + 8); ctx.closePath(); ctx.fill();
+    // 🔊 音效（4/4）
+    var soundR = 16, soundCX = barX + barW * 7 / 8, soundCY = cy;
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.beginPath(); ctx.arc(soundCX, soundCY, soundR, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#5D4037'; ctx.font = '18px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(isBgmOn() ? '🔊' : '🔇', soundCX, soundCY + 1);
 
     // 连击气泡
-    if (this._comboCount > 0) {
+    if (this._comboCount >= 2) {
       var bubCX = hintCX, bubCY = barTop - 18, bubW = 36, bubH = 22, bubR2 = 11, bubS = 1;
       if (this._comboAnim >= 0 && this._comboAnim < 200) { var t2 = this._comboAnim / 200; bubS = 1 + Math.sin(t2 * Math.PI) * 0.25; }
       ctx.save(); ctx.translate(bubCX, bubCY); ctx.scale(bubS, bubS); ctx.translate(-bubCX, -bubCY);
@@ -311,7 +392,8 @@ export default class GameScene {
     this._btns = [
       { id: 'back', cx: backX + 8, cy: cy, r: 18 },
       { id: 'timer', cx: timerX, cy: cy, r: 40 },
-      { id: 'hint', cx: hintCX, cy: hintCY, r: hintR }
+      { id: 'hint', cx: hintCX, cy: hintCY, r: hintR },
+      { id: 'sound', cx: soundCX, cy: soundCY, r: soundR }
     ];
   }
 
@@ -323,36 +405,71 @@ export default class GameScene {
     ctx.fillText(won ? '恭喜过关！' : '时间到！', W / 2, H / 2 - 20);
     ctx.fillStyle = '#FFFFFF'; ctx.font = clamp(Math.round(B * 0.035), 13, 18) + 'px Arial';
     ctx.fillText('找到 ' + this.foundSet.size + '/' + this.levelData.totalDifferences + ' 处差异', W / 2, H / 2 + 15);
-    if (!this._endTimer) { var self = this; this._endTimer = setTimeout(function() { GameGlobal.main.switchTo('result', { levelId: self.levelId, levelNum: self.levelNum, won: won, stars: self._stars, score: self._score, found: self.foundSet.size, total: self.levelData.totalDifferences, timeUsed: self._finalTimeUsed, timeLimit: self.levelData.timeLimit, accuracy: self._accuracy, hintUsed: self._hintUsedCount, addTime: self._addTimeCount }); }, 1500); }
+    if (!this._endTimer) { var self = this; this._endTimer = setTimeout(function() { GameGlobal.main.switchTo('result', { levelId: self.levelId, levelNum: self.levelNum, won: won, stars: self._stars, score: self._score, found: self.foundSet.size, total: self.levelData.totalDifferences, timeUsed: self._finalTimeUsed, timeLimit: self.levelData.timeLimit, accuracy: self._accuracy, hintUsed: self._hintUsedCount, addTime: self._addTimeCount, speedScore: self._speedScore, hitScore: self._hitScore, bonusScore: self._bonusScore }); }, 1500); }
   }
 
   _endGame(won) {
     if (this.isEnded) return; this.isEnded = true; tt.offTouchStart(this._onTouch);
     this._finalTimeUsed = this.totalTime - Math.floor(this.timeLeft);
 
-    // 评分公式
-    var T = this.levelData.timeLimit;
-    var timeScore = this._addTimeCount > 0 ? 0 : Math.round(Math.max(0, (1 - this._finalTimeUsed / T) * 100));
-    var accScore = this.totalClicks > 0 ? Math.round(Math.min(100, this.levelData.totalDifferences / this.totalClicks * 100)) : 0;
-    var indScore = Math.round(Math.min(100, (this.levelData.totalDifferences - this._hintUsedCount) / this.levelData.totalDifferences * 100));
-    this._score = Math.round(timeScore * 0.30 + accScore * 0.30 + indScore * 0.40);
+    // ── 速度分 (40) ──
+    var timeRatio = this.timeLeft / this.totalTime;
+    var speedScore = 0;
+    if (won) {
+      if (timeRatio >= 0.7) speedScore = 40;
+      else if (timeRatio >= 0.5) speedScore = 30;
+      else if (timeRatio >= 0.3) speedScore = 20;
+      else speedScore = 10;
+    }
 
-    if (this._score < 15) this._stars = 0;
-    else if (this._score < 30) this._stars = 1;
-    else if (this._score < 45) this._stars = 2;
-    else if (this._score < 60) this._stars = 3;
-    else if (this._score < 75) this._stars = 4;
-    else if (this._score < 90) this._stars = 5;
-    else this._stars = 6;
+    // ── 命中分 (40) ──
+    var accuracy = this.totalClicks > 0 ? this.levelData.totalDifferences / this.totalClicks : 0;
+    var hitScore = 0;
+    if (accuracy >= 1) hitScore = 40;
+    else if (accuracy >= 0.8) hitScore = 30;
+    else if (accuracy >= 0.6) hitScore = 20;
+    else if (accuracy >= 0.4) hitScore = 10;
+    else hitScore = 5;
 
-    this._accuracy = accScore;
-    saveProgress(this.levelNum, this._stars, won);
+    // ── 完美通关加成 (20) ──
+    var bonusScore = 0;
+    if (this._hintUsedCount === 0 && this._addTimeCount === 0) bonusScore = 20;
+    else if (this._hintUsedCount === 0 || this._addTimeCount === 0) bonusScore = 10;
+
+    this._score = speedScore + hitScore + bonusScore;
+    this._speedScore = speedScore;
+    this._hitScore = hitScore;
+    this._bonusScore = bonusScore;
+
+    // ── 四档星星 ──
+    if (this._score < 40) this._stars = 0;
+    else if (this._score < 60) this._stars = 1;
+    else if (this._score < 80) this._stars = 2;
+    else this._stars = 3;
+
+    this._accuracy = Math.round(accuracy * 100);
+    if (won) playCompleteSound(); else playTimeUpSound();
+    if (won) saveFirstScore(this.levelId, this._score);
+    var nextId = this._getNextLevelId();
+    saveProgress(this.levelId, this._stars, won, nextId);
+  }
+
+  _getNextLevelId() {
+    var parts = this.levelId.split('/');
+    var chapterId = parts[0];
+    var lNum = parseInt(parts[1].replace('level-', ''), 10);
+    if (lNum >= 12) {
+      // 当前章节最后关 → 尝试解锁下一章节第一关
+      var nextChapterNum = parseInt(chapterId.replace('chapter-', ''), 10) + 1;
+      return chapterId + '/level-' + (lNum + 1);
+    }
+    return chapterId + '/level-' + (lNum + 1);
   }
 
   _onTouch(event) {
     if (this.isEnded || !event.touches || !event.touches.length || !this._diffsNormalized) return;
     var touch = event.touches[0], tx = touch.clientX != null ? touch.clientX : (touch.x != null ? touch.x : 0), ty = touch.clientY != null ? touch.clientY : (touch.y != null ? touch.y : 0);
-    for (var i = 0; i < this._btns.length; i++) { var b = this._btns[i], dx = tx - b.cx, dy = ty - b.cy; if (dx * dx + dy * dy <= b.r * b.r) { if (b.id === 'back') { this._onBack(); } else if (b.id === 'timer') { this._onAddTime(); } else if (b.id === 'hint') { this._useHint(); } return; } }
+    for (var i = 0; i < this._btns.length; i++) { var b = this._btns[i], dx = tx - b.cx, dy = ty - b.cy; if (dx * dx + dy * dy <= b.r * b.r) { if (b.id === 'back') { this._onBack(); } else if (b.id === 'timer') { this._onAddTime(); } else if (b.id === 'hint') { this._useHint(); } else if (b.id === 'sound') { toggleBgm(); } return; } }
     if (!this.layout) return;
     var L = this.layout, imgOx, imgOy;
     if (tx >= L.top.ox && tx <= L.top.ox + L.displayW && ty >= L.top.oy && ty <= L.top.oy + L.displayH) { imgOx = L.top.ox; imgOy = L.top.oy; }
@@ -360,16 +477,30 @@ export default class GameScene {
     else return;
     this.totalClicks++;
     var ix = (tx - imgOx) * this._coordScale, iy = (ty - imgOy) * this._coordScale, result = findHit(ix, iy, this.differences, this.foundSet);
+    if (this.totalClicks <= 3) console.log('[touch] tx=' + tx + ' ty=' + ty + ' imgOx=' + imgOx + ' imgOy=' + imgOy + ' → ix=' + Math.round(ix) + ' iy=' + Math.round(iy) + ' hit=' + result.hit);
     if (result.hit) {
-      this.foundSet.add(result.diffId); vibrateShort(); if (this.hintHighlightId === result.diffId) this.hintHighlightId = -1;
+      this.foundSet.add(result.diffId); vibrateShort(); playHitSound(); if (this.hintHighlightId === result.diffId) this.hintHighlightId = -1;
       var hitDiff = null; for (var di = 0; di < this.differences.length; di++) { if (this.differences[di].id === result.diffId) { hitDiff = this.differences[di]; break; } }
-      if (hitDiff && this.layout) { var hs = this.layout.displayW / this._imgW, hx, hy; if (hitDiff.type === 'circle' && hitDiff.center) { hx = hitDiff.center.x; hy = hitDiff.center.y; } else if (hitDiff.type === 'polygon' && hitDiff.vertices) { hx = 0; hy = 0; for (var vi = 0; vi < hitDiff.vertices.length; vi++) { hx += hitDiff.vertices[vi].x; hy += hitDiff.vertices[vi].y; } hx /= hitDiff.vertices.length; hy /= hitDiff.vertices.length; } if (hx !== undefined) { this.hitHearts.push({ sx: imgOx + hx * hs, sy: imgOy + hy * hs, scale: 0, age: 0 }); } }
+      if (hitDiff && this.layout) { var hs = this.layout.displayW / this._imgW, hx, hy; if (hitDiff.type === 'circle' && hitDiff.center) { hx = hitDiff.center.x; hy = hitDiff.center.y; } else if (hitDiff.type === 'polygon' && hitDiff.vertices) { hx = 0; hy = 0; for (var vi = 0; vi < hitDiff.vertices.length; vi++) { hx += hitDiff.vertices[vi].x; hy += hitDiff.vertices[vi].y; } hx /= hitDiff.vertices.length; hy /= hitDiff.vertices.length; } if (hx !== undefined) { this.hitHearts.push({ sx: L.top.ox + hx * hs, sy: L.top.oy + hy * hs + 8, scale: 0, age: 0 }, { sx: L.bottom.ox + hx * hs, sy: L.bottom.oy + hy * hs + 8, scale: 0, age: 0 }); } }
       this._comboCount = this._lastHit ? this._comboCount + 1 : 1; if (this._comboCount === 1) this._comboAnim = 0; this._lastHit = true;
-      if (isAllFound(this.foundSet, this.levelData.totalDifferences)) this._endGame(true);
-    } else { vibrateLong(); this.missHearts.push({ sx: tx, sy: ty, scale: 1, age: 0, phase: 'full', splitX: 0, alpha: 1 }); this._comboCount = 0; this._lastHit = false; }
+      if (isAllFound(this.foundSet, this.levelData.totalDifferences)) {
+        this._victoryCountdown = 2000;
+        this._particles = [];
+        var emojis = ['🌸','✨','🎉','💫','🌺'];
+        for (var pi = 0; pi < 35; pi++) {
+          this._particles.push({
+            x: Math.random() * sw(), y: -20 - Math.random() * 100,
+            vx: (Math.random() - 0.5) * 6, vy: Math.random() * 3 + 1,
+            emoji: emojis[Math.floor(Math.random() * emojis.length)],
+            sz: 8 + Math.random() * 10, rot: Math.random() * Math.PI * 2,
+            vr: (Math.random() - 0.5) * 0.05,
+          });
+        }
+      }
+    } else { vibrateLong(); playMissSound(); this.missHearts.push({ sx: tx, sy: ty, scale: 1, age: 0, phase: 'full', splitX: 0, alpha: 1 }); this._comboCount = 0; this._lastHit = false; }
   }
 
-  _onBack() { this._comboCount = 0; tt.offTouchStart(this._onTouch); if (typeof tt !== 'undefined' && tt.exitMiniProgram) tt.exitMiniProgram({ isFullExit: true }); }
+  _onBack() { this._comboCount = 0; tt.offTouchStart(this._onTouch); var wi = parseInt(this.levelId.split('/')[0].replace('chapter-',''),10) - 1; GameGlobal.main.switchTo('world', { worldIdx: wi }); }
 
   async _onAddTime() { var r = await showRewardVideoAd(); if (!r.completed) return; this.totalTime += 30; this.timeLeft += 30; this._addTimeCount++; }
 

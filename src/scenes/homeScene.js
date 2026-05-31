@@ -1,30 +1,33 @@
 /**
- * 首页 — 关卡选择网格
+ * 首页 — 章节卡片
  */
 
-import { baseEdge, sw, sh, safeTop, safeBot, clamp, guard, C, MIN_TOUCH, roundRect } from '../config/theme';
+import { baseEdge, sw, sh, safeTop, safeBot, clamp, guard, C, roundRect, drawBgPaws } from '../config/theme';
+import { isBgmOn, toggleBgm, claimDailyTask, isDailyTaskDone, claimOnceTask, isOnceTaskDone, addToDesktop, subscribeMessage } from '../core/platformAPI';
 import { getLevelList } from '../core/levelManager';
-import { getProgress, checkSidebarScene, getSidebarRewardState, claimSidebarReward, navigateToSidebar } from '../core/platformAPI';
+import { getProgress } from '../core/platformAPI';
+import { WORLDS } from '../config/worlds';
 
-function sc() { return GameGlobal.SCALE; }
+var WORLD_EMOJIS = ['🌸', '☀️', '🍂', '❄️'];
 
 export default class HomeScene {
   constructor() {
-    this.cells = [];
     this.progress = null;
     this.initDone = false;
-    // 侧边栏复访
-    this._sidebarSupported = false;
-    this._sidebarClaimed = false;
-    this._sidebarNeedGuide = false;
-    this._sidebarBonus = 0;
-    this._sidebarClaimSuccess = false;
-    this._sidebarAnim = 0;
-    this._sidebarBounds = null;
-    this._guideBounds = null;
-    this._guideShown = false;
-    this._successBounds = null;
-    this._guideCloseBounds = null;
+    this.cards = [];
+    this._cardImgs = {};
+
+    // 每日福利菜单
+    this._menuShown = false;
+    this._menuBtnBounds = null;
+    this._menuAnim = 0;
+    this._menuDone = {};
+    this._pageIdx = 0;
+    this._pages = 1;
+    this._touchStartX = -1;
+    this._soundBtnBounds = null;
+    this._menuCloseBounds = null;
+    this._menuItemBounds = [];
     this._onTouch = this._onTouch.bind(this);
   }
 
@@ -32,62 +35,86 @@ export default class HomeScene {
     var levels = getLevelList();
     this.progress = getProgress();
 
-    // 侧边栏复访检测（审核强制）
-    try {
-      this._sidebarSupported = await checkSidebarScene();
-      if (this._sidebarSupported) {
-        var state = getSidebarRewardState();
-        this._sidebarClaimed = state.claimed;
-        this._sidebarNeedGuide = !state.claimed && !state.sidebarLaunch;
-        if (!state.claimed && state.sidebarLaunch) {
-          var result = claimSidebarReward();
-          if (result.success) {
-            this._sidebarClaimed = true;
-            this._sidebarBonus = result.bonus;
-            this._sidebarClaimSuccess = true;
-          }
-        }
-      }
-    } catch (e) {}
+    // 菜单任务状态：桌面/订阅为一次性，侧边栏为每日
+    this._menuDone = {
+      desktop: isOnceTaskDone('desktop'),
+      subscribe: isOnceTaskDone('subscribe'),
+      sidebar: isDailyTaskDone('sidebar'),
+    };
 
-    var B = baseEdge();
-    var W = sw(), H = sh();
-
-    // 网格：4列×5行，撑满标题+进度条下方的80%区域
-    var GRID_COLS = 4, GRID_ROWS = 5;
-    var gap = Math.round(B * 0.03);
-    var gridTop = safeTop() + H * 0.20;
-    this._gridTop = gridTop;
-    var gridH = H - gridTop - safeBot() - 4;
-    var cellSize = Math.floor((W - gap * (GRID_COLS + 1)) / GRID_COLS);
-    cellSize = clamp(cellSize, 60, 110);
-    var actualCellH = cellSize;
-    var totalGridH = actualCellH * GRID_ROWS + gap * (GRID_ROWS - 1);
-    var gridY = gridTop + (gridH - totalGridH) / 2;
-    var gridW = cellSize * GRID_COLS + gap * (GRID_COLS - 1);
-    var gridX = (W - gridW) / 2;
-
-    this.cells = [];
-    for (var i = 0; i < levels.length; i++) {
-      var row = Math.floor(i / GRID_COLS);
-      var col = i % GRID_COLS;
-      var levelNum = i + 1;
-      this.cells.push({
-        x: gridX + col * (cellSize + gap),
-        y: gridY + row * (actualCellH + gap),
-        w: cellSize,
-        h: actualCellH,
-        levelId: levels[i].id,
-        levelNum: levelNum,
-        name: levels[i].name,
-        difficulty: levels[i].difficulty,
-        unlocked: levelNum <= this.progress.unlockedLevel,
-      });
-    }
-
+    this._buildCards(levels);
     this.initDone = true;
     tt.onTouchStart(this._onTouch);
-    console.log('[homeScene] init done, cells:', this.cells.length, 'base:', B, 'cell:', cellSize);
+    this._onSwipeEnd = this._onSwipeEnd.bind(this);
+    tt.onTouchEnd(this._onSwipeEnd);
+    console.log('[homeScene] init done, worlds:', WORLDS.length);
+  }
+
+  _buildCards(levels) {
+    var cards = [];
+    for (var w = 0; w < WORLDS.length; w++) {
+      var startIdx = w * 12;
+      var worldLevels = levels.slice(startIdx, startIdx + 12);
+      if (worldLevels.length === 0) break;
+
+      // 计算进度
+      var total = worldLevels.length;
+      var completed = 0, starSum = 0, starCount = 0;
+      for (var i = 0; i < worldLevels.length; i++) {
+        var lid = worldLevels[i].id;
+        var levelNum = startIdx + i + 1;
+        var stars = (this.progress.stars || {})[lid] || 0;
+        if (stars > 0) { completed++; starSum += stars; starCount++; }
+      }
+      var avgStar = starCount > 0 ? Math.round(starSum / starCount) : 0;
+
+      // 锁状态
+      var unlocked = w === 0;
+      if (!unlocked) {
+        // 前一章全部完成才能解锁本章
+        var prevIdx = (w - 1) * 12;
+        var prevLevels = levels.slice(prevIdx, prevIdx + 12);
+        var prevAll = true;
+        for (var j = 0; j < prevLevels.length; j++) {
+          if (((this.progress.stars || {})[prevLevels[j].id] || 0) <= 0) { prevAll = false; break; }
+        }
+        unlocked = prevAll;
+      }
+
+      var finished = completed >= total;
+
+      // 下一关编号（用于显示封面图）
+      var nextLevelNum = completed + 1;  // 章节内关号
+      var nextLevelId = WORLDS[w].id + '/level-' + nextLevelNum;
+
+      cards.push({
+        worldIdx: w,
+        startIdx: startIdx,
+        levels: worldLevels,
+        total: total,
+        completed: completed,
+        avgStar: avgStar,
+        unlocked: unlocked,
+        finished: finished,
+        nextLevelId: nextLevelId,
+        nextLevelNum: nextLevelNum,
+      });
+
+      // 预加载封面图
+      this._loadCardImage(nextLevelId);
+    }
+    this.cards = cards;
+  }
+
+  _loadCardImage(levelId) {
+    var src = 'assets/images/levels/' + levelId + '/original.jpg';
+    try {
+      var img = tt.createImage();
+      var self = this;
+      img.onload = function() { self._cardImgs[levelId] = img; };
+      img.onerror = function() {};
+      img.src = src;
+    } catch (e) {}
   }
 
   update() {}
@@ -98,199 +125,198 @@ export default class HomeScene {
     // 背景
     ctx.fillStyle = '#FFF8F0';
     ctx.fillRect(0, 0, W, H);
+    drawBgPaws(ctx, W, H);
 
-    // ---- 标题（从安全区顶部开始）----
+    // 标题
     var st = safeTop();
     var titleSize = clamp(Math.round(B * 0.07), 22, 36);
     var titleY = st + H * 0.06;
     ctx.fillStyle = C.text;
-    ctx.font = 'bold ' + titleSize + 'px Arial';
+    ctx.font = 'bold ' + titleSize + 'px "PingFang SC","Microsoft YaHei",sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('眼力大挑战', W / 2, titleY);
-
-    // ---- 进度条 ----
-    var progressY = st + H * 0.14;
-    var unlockedCount = this.progress ? this.progress.unlockedLevel : 1;
-    var totalCount = 20;
-    var barW = W * 0.7;
-    var barH = clamp(Math.round(B * 0.04), 20, 36);
-    var barX = (W - barW) / 2;
-
-    // 背景轨道
-    ctx.fillStyle = '#E0E0E0';
-    roundRect(ctx, barX, progressY - barH / 2, barW, barH, barH / 2);
-    ctx.fill();
-
-    // 填充
-    var ratio = Math.min(1, unlockedCount / totalCount);
-    if (ratio > 0) {
-      var fillW = barW * ratio;
-      var gx1 = guard(barX), gy1 = guard(0), gx2 = guard(barX + fillW), gy2 = guard(0);
-      var grad = ctx.createLinearGradient(gx1, gy1, gx2, gy2);
-      grad.addColorStop(0, C.primary);
-      grad.addColorStop(1, '#FF8E8E');
-      ctx.fillStyle = grad;
-      roundRect(ctx, barX, progressY - barH / 2, fillW, barH, barH / 2);
-      ctx.fill();
-    }
-
-    // 进度文字
-    var progressFontSize = clamp(Math.round(B * 0.03), 11, 16);
-    ctx.fillStyle = C.textLight;
-    ctx.font = progressFontSize + 'px Arial';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'top';
-    ctx.fillText('已通关 ' + unlockedCount + '/' + totalCount, W / 2, progressY + barH / 2 + 4);
+    ctx.fillText('好眼力 找不同', W / 2, titleY);
 
     if (!this.initDone) return;
 
-    // ---- 侧边栏复访礼包入口 ----
-    this._renderSidebarEntry(ctx, W, B, this._gridTop);
+    // 章节卡片（2列网格）
+    var cols = 2;
+    var gapX = 12, gapY = 50;
+    var cardW = Math.floor((W - gapX * (cols + 1)) / cols);
+    var cardH = Math.round(cardW * 0.85);
+    var rowsPerPage = 3;
+    var perPage = cols * rowsPerPage;  // 6 关一页
+    this._pages = Math.max(1, Math.ceil(this.cards.length / perPage));
+    if (this._pageIdx >= this._pages) this._pageIdx = 0;
+    var startIdx = this._pageIdx * perPage;
+    var endIdx = Math.min(startIdx + perPage, this.cards.length);
+    var rowsUsed = 3;  // 固定 2×3 网格
+    var totalGridH = rowsUsed * cardH + (rowsUsed - 1) * gapY;
+    var titleBotY = titleY + titleSize / 2;
+    var availGridH = H - titleBotY - 20;
+    var cardStartY = titleBotY + 10 + Math.max(0, (availGridH - 10 - totalGridH) / 2);
 
-    // ---- 关卡网格 ----
-    for (var ci = 0; ci < this.cells.length; ci++) {
-      this._renderCell(ctx, this.cells[ci], B);
-    }
-  }
+    for (var i = startIdx; i < endIdx; i++) {
+      var c = this.cards[i];
+      var col = i % cols, row = Math.floor((i - startIdx) / cols);
+      var cx = gapX + col * (cardW + gapX);
+      var cy = cardStartY + row * (cardH + gapY);
 
-  _renderCell(ctx, cell, B) {
-    var s = sc();
-    var x = cell.x, y = cell.y, w = cell.w, h = cell.h;
-    var levelNum = cell.levelNum, unlocked = cell.unlocked;
-    var r = 12;
+      // 章节标题（卡片上方居中）
+      var worldName = WORLDS[c.worldIdx] ? WORLDS[c.worldIdx].name : '';
+      var emoji = WORLD_EMOJIS[c.worldIdx] || '📦';
+      ctx.fillStyle = '#5D4037'; ctx.font = 'bold 16px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+      ctx.fillText(emoji + ' ' + worldName, cx + cardW / 2, cy - 6);
 
-    if (!unlocked) {
-      // 锁定卡片
-      ctx.fillStyle = C.disabled;
-      roundRect(ctx, x, y, w, h, r);
+      // 卡片阴影
+      ctx.fillStyle = 'rgba(0,0,0,0.06)';
+      roundRect(ctx, cx + 2, cy + 2, cardW, cardH, 12);
       ctx.fill();
-      ctx.fillStyle = C.textWhite;
-      ctx.font = Math.round(clamp(B * 0.04, 16, 24)) + 'px Arial';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('🔒', x + w / 2, y + h / 2);
-      return;
-    }
 
-    // 卡片阴影
-    ctx.fillStyle = C.cardShadow;
-    roundRect(ctx, x + 2, y + 2, w, h, r);
-    ctx.fill();
-
-    // 卡片主体
-    ctx.fillStyle = C.card;
-    roundRect(ctx, x, y, w, h, r);
-    ctx.fill();
-
-    // 边框
-    ctx.strokeStyle = '#E8E8E8';
-    ctx.lineWidth = 1;
-    roundRect(ctx, x, y, w, h, r);
-    ctx.stroke();
-
-    // 关卡编号
-    var numSize = clamp(Math.round(B * 0.05), 18, 28);
-    ctx.fillStyle = C.text;
-    ctx.font = 'bold ' + numSize + 'px Arial';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(String(levelNum), x + w / 2, y + h * 0.45);
-
-    // 🦴 骨头标记
-    var levelId = 'level-' + String(levelNum).padStart(3, '0');
-    var stars = this.progress.stars[levelId] || 0;
-    if (stars > 0) {
-      var bx2 = x + w / 2 - (stars * 14 - 4) / 2;
-      var by2 = y + h - Math.round(10 * s);
-      var bs = 7;
-      for (var si = 0; si < stars; si++) {
-        ctx.fillStyle = '#C49A6C';
-        ctx.beginPath(); ctx.arc(bx2 + si*14, by2 - bs*0.4, bs*0.35, 0, Math.PI*2); ctx.fill();
-        ctx.beginPath(); ctx.arc(bx2 + si*14, by2 + bs*0.4, bs*0.35, 0, Math.PI*2); ctx.fill();
-        ctx.beginPath(); ctx.arc(bx2 + si*14 - bs*0.5, by2, bs*0.2, 0, Math.PI*2); ctx.fill();
-        ctx.beginPath(); ctx.arc(bx2 + si*14 + bs*0.5, by2, bs*0.2, 0, Math.PI*2); ctx.fill();
-        ctx.fillRect(bx2 + si*14 - bs*0.55, by2 - bs*0.18, bs*1.1, bs*0.36);
+      // 卡片原图（铺满整张卡）
+      ctx.save();
+      ctx.beginPath(); roundRect(ctx, cx, cy, cardW, cardH, 12); ctx.closePath(); ctx.clip();
+      var img = this._cardImgs[c.nextLevelId];
+      if (img) {
+        var ir = img.width / img.height, iw = cardW, ih = cardW / ir;
+        if (ih < cardH) { ih = cardH; iw = cardH * ir; }
+        ctx.drawImage(img, cx + (cardW - iw) / 2, cy + (cardH - ih) / 2, iw, ih);
+      } else {
+        ctx.fillStyle = '#E8E0D6'; ctx.fillRect(cx, cy, cardW, cardH);
       }
+
+      // 状态叠加
+      var worldName = WORLDS[c.worldIdx] ? WORLDS[c.worldIdx].name : '';
+      var emoji = WORLD_EMOJIS[c.worldIdx] || '📦';
+      if (!c.unlocked) {
+        ctx.fillStyle = 'rgba(200,200,200,0.6)'; ctx.fillRect(cx, cy, cardW, cardH);
+        ctx.restore();
+        // 锁图标
+        ctx.fillStyle = '#FFF'; ctx.font = '26px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('🔒', cx + cardW / 2, cy + cardH / 2 - 10);
+        // 进度（锁定也显示）
+        ctx.fillStyle = '#FFF'; ctx.font = '24px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+        ctx.fillText(c.completed + ' / ' + c.total, cx + cardW / 2, cy + cardH - 8);
+        continue;
+      } else if (c.finished) {
+        ctx.fillStyle = 'rgba(253,203,110,0.25)'; ctx.fillRect(cx, cy, cardW, cardH);
+        ctx.restore();
+        ctx.strokeStyle = '#E0A800'; ctx.lineWidth = 3;
+        roundRect(ctx, cx + 1.5, cy + 1.5, cardW - 3, cardH - 3, 12); ctx.stroke();
+      } else {
+        ctx.fillStyle = 'rgba(255,255,255,0.2)'; ctx.fillRect(cx, cy, cardW, cardH);
+        ctx.restore();
+      }
+
+      // 进度（图片底部居中）
+      ctx.fillStyle = '#FFF'; ctx.font = '24px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+      ctx.fillText(c.completed + ' / ' + c.total, cx + cardW / 2, cy + cardH - 8);
     }
+
+    // 分页圆点
+    var rowsUsed = Math.ceil(Math.min(perPage, this.cards.length - startIdx) / cols);
+    var dotY = cardStartY + (endIdx - startIdx) * (cardH + gapY) - gapY + 15;
+    var dotR = 4, dotGap = 10;
+    var dotStartX = W / 2 - (this._pages * (dotR * 2 + dotGap) - dotGap) / 2 + dotR;
+    for (var di = 0; di < this._pages; di++) {
+      ctx.fillStyle = di === this._pageIdx ? '#C49A6C' : 'rgba(196,154,108,0.3)';
+      ctx.beginPath(); ctx.arc(dotStartX + di * (dotR * 2 + dotGap), dotY, dotR, 0, Math.PI * 2); ctx.fill();
+    }
+
+    // 音效开关 + 每日福利菜单
+    this._renderSoundBtn(ctx, W, B);
+    this._renderMenuBtn(ctx, W, B);
+    this._renderMenuPopup(ctx, W, B);
   }
 
-  // ---- 侧边栏复访礼包 ----
+  _renderSoundBtn(ctx, W, B) {
+    var r2 = Math.round(B * 0.044);
+    var giftX = W - r2 - 12;              // 礼物按钮中心 X（与 _renderMenuBtn 对齐）
+    var bx2 = giftX - 2 * r2 - 20;        // 礼物左边缘 - 20px 间隙 - 自身半径
+    var by2 = safeTop() + clamp(Math.round(B * 0.12), 60, 100);
+    this._soundBtnBounds = { cx: bx2, cy: by2, r: r2 };
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.beginPath(); ctx.arc(bx2, by2, r2, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#5D4037';
+    ctx.font = (r2 * 0.9) + 'px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(isBgmOn() ? '🔊' : '🔇', bx2, by2 + 1);
+  }
 
-  _renderSidebarEntry(ctx, W, B, gridTop) {
-    if (!this._sidebarSupported) return;
-
-    this._sidebarAnim += 0.03;
-    var pulse = 1 + Math.sin(this._sidebarAnim * 3) * 0.08;
-    var bw = Math.round(B * 0.45), bh = clamp(Math.round(B * 0.06), 36, 48);
-    var bx = (W - bw) / 2, by = Math.round(gridTop - bh - 8);
-    if (by < 10) by = 10;
-    this._sidebarBounds = { x: bx, y: by, w: bw, h: bh };
-
-    if (this._sidebarClaimSuccess) {
-      // 领取成功弹窗
-      ctx.fillStyle = C.overlay; ctx.fillRect(0, 0, W, sh());
-      var pw = Math.round(B * 0.7), ph = Math.round(B * 0.3);
-      var px = (W - pw) / 2, py = (sh() - ph) / 2;
-      ctx.fillStyle = C.card; roundRect(ctx, px, py, pw, ph, 12); ctx.fill();
-      ctx.fillStyle = C.text; ctx.font = 'bold ' + clamp(Math.round(B * 0.05), 16, 24) + 'px Arial';
-      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText('领取成功！', px + pw / 2, py + ph * 0.3);
-      ctx.fillText('获得 +' + this._sidebarBonus + ' 次提示', px + pw / 2, py + ph * 0.55);
-      ctx.fillStyle = C.primary; roundRect(ctx, px + pw * 0.25, py + ph * 0.72, pw * 0.5, Math.round(ph * 0.18), 8); ctx.fill();
-      ctx.fillStyle = C.textWhite; ctx.font = clamp(Math.round(B * 0.035), 12, 18) + 'px Arial';
-      ctx.fillText('知道了', px + pw / 2, py + ph * 0.81);
-      this._successBounds = { x: px + pw * 0.25, y: py + ph * 0.72, w: pw * 0.5, h: Math.round(ph * 0.18) };
-      return;
-    }
-
-    if (this._sidebarNeedGuide && this._guideShown) {
-      // 引导弹窗
-      ctx.fillStyle = C.overlay; ctx.fillRect(0, 0, W, sh());
-      var gw = Math.round(B * 0.72), gh = Math.round(B * 0.32);
-      var gx = (W - gw) / 2, gy = (sh() - gh) / 2;
-      ctx.fillStyle = C.card; roundRect(ctx, gx, gy, gw, gh, 12); ctx.fill();
-      ctx.fillStyle = C.text; ctx.font = 'bold ' + clamp(Math.round(B * 0.045), 14, 22) + 'px Arial';
-      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText('请从抖音首页侧边栏', gx + gw / 2, gy + gh * 0.25);
-      ctx.fillText('进入游戏领取奖励', gx + gw / 2, gy + gh * 0.42);
-      ctx.fillStyle = C.primary; roundRect(ctx, gx + gw * 0.15, gy + gh * 0.62, gw * 0.7, Math.round(gh * 0.2), 8); ctx.fill();
-      ctx.fillStyle = C.textWhite; ctx.font = 'bold ' + clamp(Math.round(B * 0.04), 14, 20) + 'px Arial';
-      ctx.fillText('去侧边栏', gx + gw / 2, gy + gh * 0.72);
-      this._guideBounds = { x: gx + gw * 0.15, y: gy + gh * 0.62, w: gw * 0.7, h: Math.round(gh * 0.2) };
-      // 关闭按钮
-      ctx.fillStyle = C.textLight; ctx.font = clamp(Math.round(B * 0.03), 10, 14) + 'px Arial';
-      ctx.fillText('关闭', gx + gw / 2, gy + gh * 0.93);
-      this._guideCloseBounds = { x: gx + gw / 2 - 40, y: gy + gh * 0.88, w: 80, h: Math.round(gh * 0.1) };
-      return;
-    }
-
-    // 礼包入口按钮（带脉冲动画）
+  _renderMenuBtn(ctx, W, B) {
+    this._menuAnim += 0.03;
+    var pulse = 1 + Math.sin(this._menuAnim * 3) * 0.12;
+    var r = Math.round(B * 0.044);
+    var bx = W - r - 12;
+    var by = safeTop() + clamp(Math.round(B * 0.12), 60, 100);
+    this._menuBtnBounds = { cx: bx, cy: by, r: r };
     ctx.save();
-    ctx.translate(bx + bw / 2, by + bh / 2);
-    ctx.scale(pulse, pulse);
-    ctx.translate(-(bx + bw / 2), -(by + bh / 2));
-
-    if (this._sidebarClaimed) {
-      ctx.fillStyle = C.disabled;
-    } else {
-      var ex1 = guard(bx), ey1 = guard(by), ex2 = guard(bx + bw), ey2 = guard(by);
-      var entryGrad = ctx.createLinearGradient(ex1, ey1, ex2, ey2);
-      entryGrad.addColorStop(0, '#FFD93D'); entryGrad.addColorStop(1, '#FFA502');
-      ctx.fillStyle = entryGrad;
-    }
-    roundRect(ctx, bx, by, bw, bh, Math.round(bh / 2));
-    ctx.fill();
-
-    ctx.fillStyle = this._sidebarClaimed ? C.textWhite : '#5D3A00';
-    ctx.font = 'bold ' + clamp(Math.round(B * 0.035), 12, 18) + 'px Arial';
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(this._sidebarClaimed ? '🎁 已领取' : '🎁 每日奖励', bx + bw / 2, by + bh / 2);
+    ctx.translate(bx, by); ctx.scale(pulse, pulse); ctx.translate(-bx, -by);
+    var grad = ctx.createRadialGradient(bx - r*0.3, by - r*0.3, 0, bx, by, r);
+    grad.addColorStop(0, '#FF6B6B'); grad.addColorStop(1, '#E05555');
+    ctx.fillStyle = grad;
+    ctx.beginPath(); ctx.arc(bx, by, r, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#FFF';
+    ctx.font = (r * 0.8) + 'px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('🎁', bx, by + 2);
     ctx.restore();
+  }
+
+  _renderMenuPopup(ctx, W, B) {
+    if (!this._menuShown) return;
+    ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, 0, W, sh());
+    var items = [
+      { id: 'desktop', icon: '📌', label: '添加到桌面', reward: '⏱+30s  💡+1' },
+      { id: 'subscribe', icon: '🔔', label: '订阅', reward: '⏱+30s  💡+1' },
+      { id: 'sidebar', icon: '🌸', label: '侧边栏领福利', reward: '💡+1' },
+    ];
+    var pw = Math.round(B * 0.72), ph = Math.round(B * 0.9);
+    var px = (W - pw) / 2, py = (sh() - ph) / 2;
+    ctx.fillStyle = '#FFF'; roundRect(ctx, px, py, pw, ph, 14); ctx.fill();
+    // title
+    ctx.fillStyle = '#2D3436'; ctx.font = 'bold ' + clamp(Math.round(B * 0.045), 16, 24) + 'px Arial';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    ctx.fillText('🎁 每日福利', px + pw / 2, py + 16);
+    // items
+    var iy = py + 56;
+    this._menuItemBounds = [];
+    for (var i = 0; i < items.length; i++) {
+      var item = items[i];
+      var done = this._menuDone[item.id];
+      var ix = px + 16, iw = pw - 32, ih = Math.round((ph - 80) / items.length) - 4;
+      var ibx = ix, iby = iy + i * (ih + 10);
+      ctx.fillStyle = done ? 'rgba(200,200,200,0.15)' : 'rgba(253,203,110,0.1)';
+      roundRect(ctx, ibx, iby, iw, ih, 10); ctx.fill();
+      if (!done) { ctx.strokeStyle = '#FDCB6E'; ctx.lineWidth = 1; roundRect(ctx, ibx, iby, iw, ih, 10); ctx.stroke(); }
+      ctx.fillStyle = done ? '#B0B0B0' : '#2D3436';
+      ctx.font = '18px Arial'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillText(item.icon + ' ' + item.label, ibx + 12, iby + ih * 0.33);
+      ctx.fillStyle = done ? '#B0B0B0' : '#8B7B6B';
+      ctx.font = '13px Arial';
+      ctx.fillText('奖励: ' + item.reward, ibx + 12, iby + ih * 0.78);
+      this._menuItemBounds.push({ x: ibx, y: iby, w: iw, h: ih, id: item.id });
+    }
+    // close
+    ctx.fillStyle = '#636E72'; ctx.font = clamp(Math.round(B * 0.03), 10, 14) + 'px Arial';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+    ctx.fillText('关闭', px + pw / 2, py + ph - 5);
+    this._menuCloseBounds = { x: px, y: py + ph - 30, w: pw, h: 30 };
+  }
+
+  _onSwipeEnd(e) {
+    var touch = (e.changedTouches && e.changedTouches[0]);
+    if (!touch || this._touchStartX < 0) return;
+    var endX = touch.clientX != null ? touch.clientX : (touch.x != null ? touch.x : 0);
+    var dx = endX - this._touchStartX;
+    if (Math.abs(dx) > 40) {
+      if (dx < 0 && this._pageIdx < this._pages - 1) this._pageIdx++;
+      else if (dx > 0 && this._pageIdx > 0) this._pageIdx--;
+    }
+    this._touchStartX = -1;
   }
 
   destroy() {
     tt.offTouchStart(this._onTouch);
+    tt.offTouchEnd(this._onSwipeEnd);
   }
 
   _onTouch(event) {
@@ -299,58 +325,102 @@ export default class HomeScene {
     var tx = touch.clientX != null ? touch.clientX : (touch.x != null ? touch.x : 0);
     var ty = touch.clientY != null ? touch.clientY : (touch.y != null ? touch.y : 0);
 
-    // 侧边栏领取成功弹窗关闭
-    if (this._sidebarClaimSuccess && this._successBounds) {
-      var sb = this._successBounds;
-      if (tx >= sb.x && tx <= sb.x + sb.w && ty >= sb.y && ty <= sb.y + sb.h) {
-        this._sidebarClaimSuccess = false;
+    // 菜单弹窗处理
+    if (this._menuShown) {
+      // 关闭
+      if (this._menuCloseBounds) {
+        var mc = this._menuCloseBounds;
+        if (tx >= mc.x && tx <= mc.x + mc.w && ty >= mc.y && ty <= mc.y + mc.h) {
+          this._menuShown = false; return;
+        }
+      }
+      this._menuShown = false;
+      // 选项点击
+      if (this._menuItemBounds) {
+        for (var mi = 0; mi < this._menuItemBounds.length; mi++) {
+          var mitem = this._menuItemBounds[mi];
+          if (tx >= mitem.x && tx <= mitem.x + mitem.w && ty >= mitem.y && ty <= mitem.y + mitem.h) {
+            var id = mitem.id;
+            if (id === 'desktop' || id === 'subscribe') {
+              // 一次性任务（添加到桌面 / 订阅）— 置灰后仍调接口但不给奖励
+              var already = this._menuDone[id];
+              if (id === 'desktop') addToDesktop();
+              else subscribeMessage();
+              if (!already) {
+                var r = claimOnceTask(id);
+                if (r.success) {
+                  this._menuDone[id] = true;
+                  if (typeof tt !== 'undefined' && tt.showToast) tt.showToast({ title: '领取成功！', icon: 'success' });
+                }
+              }
+            } else {
+              // 每日任务（侧边栏）
+              if (this._menuDone[id]) return;
+              var r = claimDailyTask(id);
+              if (r.success) {
+                this._menuDone[id] = true;
+                if (typeof tt !== 'undefined' && tt.showToast) tt.showToast({ title: '领取成功！', icon: 'success' });
+              }
+            }
+            return;
+          }
+        }
+      }
+      return;
+    }
+
+    // 音效开关
+    if (this._soundBtnBounds) {
+      var sb = this._soundBtnBounds;
+      var dx = tx - sb.cx, dy = ty - sb.cy;
+      if (dx * dx + dy * dy <= sb.r * sb.r) {
+        toggleBgm();
         return;
       }
     }
 
-    // 侧边栏引导弹窗
-    if (this._sidebarNeedGuide && this._guideShown) {
-      if (this._guideBounds) {
-        var gb = this._guideBounds;
-        if (tx >= gb.x && tx <= gb.x + gb.w && ty >= gb.y && ty <= gb.y + gb.h) {
-          navigateToSidebar();
-          return;
-        }
-      }
-      if (this._guideCloseBounds) {
-        var gc = this._guideCloseBounds;
-        if (tx >= gc.x && tx <= gc.x + gc.w && ty >= gc.y && ty <= gc.y + gc.h) {
-          this._guideShown = false;
-          this._sidebarNeedGuide = false;
-          return;
-        }
-      }
-      return; // 弹窗打开时不处理其他点击
-    }
-
-    // 侧边栏礼包入口
-    if (this._sidebarBounds) {
-      var eb = this._sidebarBounds;
-      if (tx >= eb.x && tx <= eb.x + eb.w && ty >= eb.y && ty <= eb.y + eb.h) {
-        if (this._sidebarClaimed) return;
-        if (this._sidebarSupported && !this._sidebarClaimed) {
-          this._guideShown = true;
-          this._sidebarNeedGuide = true;
-        }
+    // 菜单按钮
+    if (this._menuBtnBounds) {
+      var mb = this._menuBtnBounds;
+      var dx = tx - mb.cx, dy = ty - mb.cy;
+      if (dx * dx + dy * dy <= mb.r * mb.r) {
+        this._menuShown = !this._menuShown;
         return;
       }
     }
 
-    for (var i = 0; i < this.cells.length; i++) {
-      var cell = this.cells[i];
-      if (tx >= cell.x && tx <= cell.x + cell.w && ty >= cell.y && ty <= cell.y + cell.h) {
-        if (!cell.unlocked) {
+    this._touchStartX = tx;
+
+    // 点击章节卡片 → 进入该章节
+    var W2 = sw(), B2 = baseEdge();
+    var cols2 = 2, gapX2 = 12, gapY2 = 50;
+    var cardW2 = Math.floor((W2 - gapX2 * (cols2 + 1)) / cols2);
+    var cardH2 = Math.round(cardW2 * 0.85);
+    var st2 = safeTop();
+    var titleSize2 = clamp(Math.round(B2 * 0.07), 22, 36);
+    var titleY2 = st2 + sh() * 0.06;
+    var rowsUsed2 = 3;
+    var totalGridH2 = rowsUsed2 * cardH2 + (rowsUsed2 - 1) * gapY2;
+    var titleBotY2 = titleY2 + titleSize2 / 2;
+    var availGridH2 = sh() - titleBotY2 - 20;
+    var cardStartY2 = titleBotY2 + 10 + Math.max(0, (availGridH2 - 10 - totalGridH2) / 2);
+
+    var perPage2 = cols2 * 3;
+    var startIdx2 = this._pageIdx * perPage2;
+    var endIdx2 = Math.min(startIdx2 + perPage2, this.cards.length);
+    for (var i = startIdx2; i < endIdx2; i++) {
+      var c = this.cards[i];
+      var col2 = i % cols2, row2 = Math.floor((i - startIdx2) / cols2);
+      var cx = gapX2 + col2 * (cardW2 + gapX2);
+      var cy = cardStartY2 + row2 * (cardH2 + gapY2);
+      if (tx >= cx && tx <= cx + cardW2 && ty >= cy && ty <= cy + cardH2) {
+        if (!c.unlocked) {
           if (typeof tt !== 'undefined' && tt.vibrateShort) tt.vibrateShort({ type: 'heavy' });
-          if (typeof tt !== 'undefined' && tt.showToast) tt.showToast({ title: '通关前一关解锁', icon: 'none' });
+          if (typeof tt !== 'undefined' && tt.showToast) tt.showToast({ title: '全部通关上一章解锁', icon: 'none' });
           return;
         }
         tt.offTouchStart(this._onTouch);
-        GameGlobal.main.switchTo('game', { levelId: cell.levelId, levelNum: cell.levelNum });
+        GameGlobal.main.switchTo('world', { worldIdx: c.worldIdx });
         return;
       }
     }

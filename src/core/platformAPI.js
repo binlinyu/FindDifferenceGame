@@ -9,8 +9,8 @@
 // ============================================================================
 
 const AD_UNITS = {
-  rewardVideo: 'adunit-placeholder-reward',
-  interstitial: 'adunit-placeholder-interstitial',
+  rewardVideo: '',
+  interstitial: '',
 };
 
 // ============================================================================
@@ -35,10 +35,9 @@ export function initAds() {
  *   completed - true 表示用户完整看完广告，应发放奖励
  */
 export function showRewardVideoAd() {
-  // 占位 adUnitId — 不调用真实 API，避免 TMG 框架抛出无法 catch 的异步 rejection
-  if (AD_UNITS.rewardVideo.indexOf('placeholder') !== -1) {
-    console.log('[platformAPI] showRewardVideoAd skipped (placeholder) — resolving as completed');
-    return Promise.resolve({ completed: true });
+  if (!AD_UNITS.rewardVideo) {
+    console.log('[platformAPI] showRewardVideoAd skipped (no adUnitId configured)');
+    return Promise.resolve({ completed: false });
   }
 
   return new Promise((resolve) => {
@@ -74,8 +73,8 @@ export function showRewardVideoAd() {
  * @returns {Promise<void>}
  */
 export function showInterstitialAd() {
-  if (AD_UNITS.interstitial.indexOf('placeholder') !== -1) {
-    console.log('[platformAPI] showInterstitialAd skipped (placeholder adUnitId)');
+  if (!AD_UNITS.interstitial) {
+    console.log('[platformAPI] showInterstitialAd skipped (no adUnitId configured)');
     return Promise.resolve();
   }
 
@@ -126,6 +125,63 @@ export function vibrateLong() {
   if (typeof tt !== 'undefined' && tt.vibrateLong) {
     tt.vibrateLong();
   }
+}
+
+// ============================================================================
+// 音效
+// ============================================================================
+
+var _audioCache = {};
+
+function _getAudio(src) {
+  if (_audioCache[src]) return _audioCache[src];
+  if (typeof tt === 'undefined' || !tt.createInnerAudioContext) return null;
+  var a = tt.createInnerAudioContext();
+  a.src = src;
+  _audioCache[src] = a;
+  return a;
+}
+
+function _play(src) {
+  var a = _getAudio(src);
+  if (!a) return;
+  try { a.seek(0); } catch (_) {}
+  a.play();
+}
+
+export function playHitSound()     { _play('assets/audio/hit.m4a'); }
+export function playMissSound()    { _play('assets/audio/miss.m4a'); }
+export function playCompleteSound(){ _play('assets/audio/complete.m4a'); }
+export function playTimeUpSound()  { _play('assets/audio/timeup.m4a'); }
+
+// ============================================================================
+// 背景音乐
+// ============================================================================
+
+var _bgm = null;
+var _bgmOn = true;
+
+export function startBGM() {
+  if (_bgm) return;
+  if (typeof tt === 'undefined' || !tt.createInnerAudioContext) return;
+  _bgm = tt.createInnerAudioContext();
+  _bgm.src = 'assets/audio/gymnopedieno1.mp3';
+  _bgm.loop = true;
+  _bgm.autoplay = true;
+  _bgm.volume = 0.5;
+  _bgmOn = true;
+}
+
+export function stopBGM() {
+  if (_bgm) { try { _bgm.stop(); _bgm.destroy(); } catch (_) {} _bgm = null; }
+  _bgmOn = false;
+}
+
+export function isBgmOn() { return _bgmOn; }
+
+export function toggleBgm() {
+  if (_bgmOn) stopBGM(); else startBGM();
+  return _bgmOn;
 }
 
 // ============================================================================
@@ -200,120 +256,141 @@ const PROGRESS_KEY = 'fd_progress';
  * @returns {{ unlockedLevel: number, stars: Record<string, number> }}
  */
 export function getProgress() {
-  return getStorage(PROGRESS_KEY, {
-    unlockedLevel: 1,
+  var p = getStorage(PROGRESS_KEY, {
+    unlockedLevel: {},
     stars: {},
+    highScores: {},
+    firstScores: {},
+    dailyTasks: {},
+    oneTimeTasks: {},
   });
+  if (typeof p.unlockedLevel !== 'object') p.unlockedLevel = {};
+  return p;
+}
+
+var _todayKey = null;
+function _dateKey() {
+  if (!_todayKey) { var d = new Date(); _todayKey = d.getFullYear() + '-' + (d.getMonth()+1) + '-' + d.getDate(); }
+  return _todayKey;
+}
+
+export function claimDailyTask(taskId) {
+  var p = getProgress();
+  p.dailyTasks = p.dailyTasks || {};
+  var key = _dateKey();
+  p.dailyTasks[key] = p.dailyTasks[key] || {};
+  if (p.dailyTasks[key][taskId]) return { success: false, already: true };
+  p.dailyTasks[key][taskId] = true;
+  setStorage(PROGRESS_KEY, p);
+  return { success: true };
+}
+
+export function isDailyTaskDone(taskId) {
+  var p = getProgress();
+  p.dailyTasks = p.dailyTasks || {};
+  var tasks = p.dailyTasks[_dateKey()];
+  return tasks ? !!tasks[taskId] : false;
+}
+
+// ============================================================================
+// 一次性任务（添加到桌面、订阅）
+// ============================================================================
+
+/**
+ * 领取一次性任务奖励。
+ * @param {string} taskId - 'desktop' | 'subscribe'
+ * @returns {{ success: boolean, already: boolean }}
+ */
+export function claimOnceTask(taskId) {
+  var p = getProgress();
+  p.oneTimeTasks = p.oneTimeTasks || {};
+  if (p.oneTimeTasks[taskId]) return { success: false, already: true };
+  p.oneTimeTasks[taskId] = true;
+  setStorage(PROGRESS_KEY, p);
+  return { success: true };
+}
+
+/**
+ * 检查一次性任务是否已完成。
+ * @param {string} taskId
+ * @returns {boolean}
+ */
+export function isOnceTaskDone(taskId) {
+  var p = getProgress();
+  p.oneTimeTasks = p.oneTimeTasks || {};
+  return !!p.oneTimeTasks[taskId];
+}
+
+/**
+ * 调起抖音添加到桌面弹窗。
+ */
+export function addToDesktop() {
+  if (typeof tt !== 'undefined' && tt.addDesktopApp) {
+    tt.addDesktopApp({});
+  }
+}
+
+/**
+ * 调起抖音订阅消息弹窗。
+ */
+export function subscribeMessage() {
+  if (typeof tt !== 'undefined' && tt.subscribeAppMsg) {
+    tt.subscribeAppMsg({});
+  }
 }
 
 /**
  * 保存关卡进度。
- * @param {number} levelNum       - 刚完成的关卡编号
- * @param {number} stars          - 星级 (1-3)
- * @param {boolean} isUnlockNext  - 是否解锁下一关
+ * @param {string} levelId       - 关卡 ID，如 'chapter-1/level-5'
+ * @param {number} stars         - 星级 (1-3)
+ * @param {boolean} isUnlockNext - 是否解锁下一关
+ * @param {string} nextId        - 下一关的 ID，用于解锁
  */
-export function saveProgress(levelNum, stars, isUnlockNext) {
+export function saveProgress(levelId, stars, isUnlockNext, nextId) {
   const progress = getProgress();
-  const levelId = `level-${String(levelNum).padStart(3, '0')}`;
+
+  // ★ 兼容旧格式：老版 unlockedLevel 存数字，新版存对象
+  if (typeof progress.unlockedLevel !== 'object') progress.unlockedLevel = {};
 
   // 更新星级（保留最高）
+  progress.stars = progress.stars || {};
   progress.stars[levelId] = Math.max(progress.stars[levelId] || 0, stars);
 
   // 解锁下一关
-  if (isUnlockNext && levelNum + 1 <= 20) {
-    progress.unlockedLevel = Math.max(progress.unlockedLevel, levelNum + 1);
+  if (isUnlockNext && nextId) {
+    progress.unlockedLevel[nextId] = true;
   }
 
   setStorage(PROGRESS_KEY, progress);
 }
 
-// ============================================================================
-// 侧边栏复访（审核强制要求）
-// ============================================================================
-
-var SIDEBAR_KEY = 'fd_sidebar_reward';
-var HINT_BONUS = 3;
-
 /**
- * 检测当前宿主是否支持侧边栏。
- * @returns {Promise<boolean>}
+ * 判断一个关卡是否已解锁。
+ * @param {string} levelId - 关卡 ID
+ * @returns {boolean}
  */
-export function checkSidebarScene() {
-  return new Promise(function(resolve) {
-    if (typeof tt === 'undefined' || !tt.checkScene) {
-      resolve(false);
-      return;
-    }
-    tt.checkScene({
-      scene: 'sidebar',
-      success: function(res) { resolve(res && res.isExist === true); },
-      fail: function() { resolve(false); }
-    });
-  });
+export function isLevelUnlocked(levelId) {
+  const progress = getProgress();
+  var list = Object.keys(levels);
+  if (list.length === 0) return false;
+  if (list[0] === levelId) return true;  // 第一关总是解锁
+  var idx = list.indexOf(levelId);
+  if (idx <= 0) return false;
+  var prevId = list[idx - 1];
+  return !!(progress.unlockedLevel || {})[levelId];
 }
 
-/**
- * 引导用户跳转到抖音侧边栏。
- */
-export function navigateToSidebar() {
-  if (typeof tt !== 'undefined' && tt.navigateToScene) {
-    tt.navigateToScene({ scene: 'sidebar' });
-  }
+export function saveFirstScore(levelId, score) {
+  var p = getProgress();
+  p.firstScores = p.firstScores || {};
+  if (p.firstScores[levelId] == null) p.firstScores[levelId] = score;
+  setStorage(PROGRESS_KEY, p);
 }
 
-/**
- * 获取当日侧边栏奖励状态。
- * @returns {{ claimed: boolean, sidebarLaunch: boolean }}
- *   claimed — 今天是否已领取
- *   sidebarLaunch — 本次是否从侧边栏启动
- */
-export function getSidebarRewardState() {
-  var today = new Date();
-  var dateKey = today.getFullYear() + '-' + (today.getMonth() + 1) + '-' + today.getDate();
-
-  var data = getStorage(SIDEBAR_KEY, { lastDate: '', totalHintBonus: 0 });
-  var claimed = data.lastDate === dateKey;
-  var sidebarLaunch = getStorage('sidebar_launch', false) === true;
-
-  return { claimed: claimed, sidebarLaunch: sidebarLaunch };
+export function saveHighScore(levelId, score) {
+  var p = getProgress();
+  p.highScores = p.highScores || {};
+  p.highScores[levelId] = Math.max(p.highScores[levelId] || 0, score);
+  setStorage(PROGRESS_KEY, p);
 }
 
-/**
- * 领取侧边栏奖励（每日一次，+HINT_BONUS 次提示）。
- * @returns {{ success: boolean, bonus: number }} bonus 为获得的额外提示数
- */
-export function claimSidebarReward() {
-  var state = getSidebarRewardState();
-
-  // 已领取
-  if (state.claimed) {
-    return { success: false, bonus: 0 };
-  }
-
-  // 非侧边栏启动 — 需要引导跳转
-  if (!state.sidebarLaunch) {
-    return { success: false, bonus: 0, needGuide: true };
-  }
-
-  // 侧边栏启动 + 未领取 → 发放奖励
-  var today = new Date();
-  var dateKey = today.getFullYear() + '-' + (today.getMonth() + 1) + '-' + today.getDate();
-  var data = getStorage(SIDEBAR_KEY, { lastDate: '', totalHintBonus: 0 });
-  data.lastDate = dateKey;
-  data.totalHintBonus += HINT_BONUS;
-  setStorage(SIDEBAR_KEY, data);
-
-  // 清除侧边栏启动标记
-  setStorage('sidebar_launch', false);
-
-  return { success: true, bonus: HINT_BONUS };
-}
-
-/**
- * 获取累计获得的侧边栏奖励提示总数。
- * @returns {number}
- */
-export function getSidebarTotalBonus() {
-  var data = getStorage(SIDEBAR_KEY, { lastDate: '', totalHintBonus: 0 });
-  return data.totalHintBonus || 0;
-}
