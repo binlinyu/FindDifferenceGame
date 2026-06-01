@@ -2,7 +2,7 @@ export default {
   id: 'chapter-2/level-9',
   name: '茄子小侦探',
   difficulty: 3,
-  timeLimit: 76,
+  timeLimit: 60,
   hintCount: 3,
 
   images: {

@@ -24,12 +24,6 @@
  * - 优势：消除重复解密开销；减少解密代码路径的调用频率，降低时序分析风险
  * - 内存安全：unloadLevel() 清除缓存，切后台时可通过 destroyCache() 全部清除
  *
- * ## 调试模式
- *
- * 设置 DEBUG_MODE = true 时：
- * - differencesEncrypted 为 'PLACEHOLDER' 时返回空数组（安全降级）
- * - 严禁在生产版本中启用 DEBUG_MODE
- *
  * ## 反作弊策略（阶段二可选接入）
  *
  * 以下增强在阶段一中以注释形式预留，阶段二按需激活：
@@ -41,26 +35,12 @@
 import { decrypt, getKey } from './crypto.js';
 
 // ============================================================================
-// 调试开关 — 生产版本必须设为 false
-// ============================================================================
-
-/**
- * 调试模式开关。
- *
- * true  → PLACEHOLDER 数据降级为空数组，坐标明文 JSON 直接解析
- * false → 必须通过真实加密数据校验（生产）
- *
- * 建议：通过构建工具注入此值，而非手动修改。
- */
-const DEBUG_MODE = true;
-
-// ============================================================================
 // 模块级缓存
 // ============================================================================
 
 /**
  * 解密后的差异区域缓存。
- * key: levelId (string, e.g. 'level-001')
+ * key: levelId (string, e.g. 'chapter-1/level-1')
  * value: DifferenceRegion[]
  *
  * @type {Map<string, import('./crypto.js').DifferenceRegion[]>}
@@ -87,46 +67,6 @@ function resolveKey() {
     cryptoKey = getKey();
   }
   return cryptoKey;
-}
-
-// ============================================================================
-// PLACEHOLDER 降级（仅 DEBUG_MODE）
-// ============================================================================
-
-/**
- * 处理 PLACEHOLDER 占位数据。
- *
- * 仅在 DEBUG_MODE 下生效。生产模式下 PLACEHOLDER 被视为无效数据，
- * 由 decrypt() 抛出异常（JSON.parse 失败）。
- *
- * @param {string} encryptedData - differencesEncrypted 值
- * @returns {boolean} 是否为 PLACEHOLDER
- */
-function isPlaceholder(encryptedData) {
-  return encryptedData === 'PLACEHOLDER';
-}
-
-/**
- * 为调试模式生成随机差异区域（仅 DEBUG_MODE 且 PLACEHOLDER 时使用）。
- *
- * @param {number} totalDifferences - 预期差异总数
- * @returns {DifferenceRegion[]} 随机圆形差异区域
- */
-function generateDebugDiffs(totalDifferences) {
-  const MAX_X = 2000, MAX_Y = 3000;
-  const diffs = [];
-  for (let i = 1; i <= totalDifferences; i++) {
-    diffs.push({
-      id: i,
-      type: 'circle',
-      center: {
-        x: Math.floor(MAX_X * 0.05 + Math.random() * MAX_X * 0.9),
-        y: Math.floor(MAX_Y * 0.04 + Math.random() * MAX_Y * 0.92),
-      },
-      radius: 30 + Math.floor(Math.random() * 50),
-    });
-  }
-  return diffs;
 }
 
 // ============================================================================
@@ -217,19 +157,8 @@ export function loadLevelData(levelData) {
     return diffCache.get(levelId);
   }
 
-  const encrypted = levelData.differencesEncrypted;
-
-  // DEBUG_MODE 下的 PLACEHOLDER 降级
-  if (DEBUG_MODE && isPlaceholder(encrypted)) {
-    const diffs = generateDebugDiffs(levelData.totalDifferences);
-    diffCache.set(levelId, diffs);
-    readyLevels.add(levelId);
-    return diffs;
-  }
-
-  // 真实解密
   const key = resolveKey();
-  const diffs = decrypt(encrypted, key);
+  const diffs = decrypt(levelData.differencesEncrypted, key);
 
   diffCache.set(levelId, diffs);
   readyLevels.add(levelId);
@@ -241,7 +170,7 @@ export function loadLevelData(levelData) {
  *
  * 关卡退出时调用，清除解密数据以释放内存并降低 dump 分析风险。
  *
- * @param {string} levelId - 关卡 ID（如 'level-001'）
+ * @param {string} levelId - 关卡 ID（如 'chapter-1/level-1'）
  */
 export function unloadLevel(levelId) {
   const diffs = diffCache.get(levelId);

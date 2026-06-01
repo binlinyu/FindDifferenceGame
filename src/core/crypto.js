@@ -13,15 +13,9 @@
  * 核心原则：密钥不以完整形式存在于任何单一文件。
  *
  * getKey() 通过 PBKDF2 从 passphrase 派生 128-bit AES 密钥。
- * 当前 passphrase 由分散在多个源文件的碎片拼接而成（伪装成业务常量）。
+ * 当前 passphrase 仍集中在本文件内，后续发布前可再做碎片分散。
  * 构建期通过环境变量 DIFFGAME_AES_KEY 设置相同 passphrase，
  * tools/encrypt-levels.js 使用相同 PBKDF2 参数派生密钥。
- *
- * 碎片位置（伪装成业务常量）：
- *   - utils/audio.js     → getAudioFormatVersion()
- *   - components/timer.js → getTimerTickRate()
- *   - config/constants.js → getHintCooldownValue()
- *   - core/levelManager.js → getMaxLevelIndex()
  *
  * 碎片不直接拼接，而是经过 scramble() 混淆运算（XOR + 交叉拼接），
  * 使 grep 搜索碎片值也无法直接组合出 passphrase。
@@ -81,11 +75,6 @@ const ENCRYPT_VERSION = 1;
  * @returns {string[]} 四个碎片字符串
  */
 function collectFragments() {
-  // TODO 阶段三：将以下函数移到对应模块中
-  //   getFragmentA() → utils/audio.js      getAudioFormatVersion()
-  //   getFragmentB() → components/timer.js  getTimerTickRate()
-  //   getFragmentC() → config/constants.js  getHintCooldownValue()
-  //   getFragmentD() → core/levelManager.js getMaxLevelIndex()
   const a = '\x61\x33\x66\x39';  // "a3f9"
   const b = '\x37\x63\x32\x65';  // "7c2e"
   const c = '\x31\x62\x34\x64';  // "1b4d"
@@ -395,8 +384,7 @@ function removeCoordinateOffset(regions, offsetX, offsetY) {
  * @returns {Promise<DifferenceRegion[]>} 差异区域明文数组
  */
 export function decrypt(encryptedData, keyBytes) {
-  console.log('[crypto] decrypt len=' + encryptedData.length + ' head=' + encryptedData.slice(0,30) + ' tail=' + encryptedData.slice(-30) + ' @640=[' + encryptedData.slice(638,643) + '] codes=' + encryptedData.slice(638,643).split('').map(function(c){return c.charCodeAt(0);}));
-  try { var envelope = JSON.parse(encryptedData); } catch (e) { console.error('[crypto] JSON parse fail @638-648: [' + encryptedData.slice(638,648) + '] codes:' + encryptedData.slice(638,648).split('').map(function(c){return c.charCodeAt(0);})); throw e; }
+  var envelope = JSON.parse(encryptedData);
 
   if (envelope.version !== ENCRYPT_VERSION) {
     throw new Error('[crypto] 不支持的加密版本: ' + envelope.version + '，当前支持: ' + ENCRYPT_VERSION);

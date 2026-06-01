@@ -2,7 +2,7 @@ export default {
   id: 'chapter-2/level-11',
   name: '西兰花城堡',
   difficulty: 3,
-  timeLimit: 70,
+  timeLimit: 60,
   hintCount: 4,
 
   images: {

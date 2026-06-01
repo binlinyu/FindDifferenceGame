@@ -7,6 +7,22 @@
 
 const levels = {};
 
+function parseLevelId(id) {
+  var parts = id.split('/');
+  return {
+    chapterId: parts[0],
+    chapterNum: parseInt(parts[0].replace('chapter-', ''), 10),
+    levelNum: parseInt(parts[1].replace('level-', ''), 10),
+  };
+}
+
+function compareLevelIds(a, b) {
+  var pa = parseLevelId(a);
+  var pb = parseLevelId(b);
+  if (pa.chapterNum !== pb.chapterNum) return pa.chapterNum - pb.chapterNum;
+  return pa.levelNum - pb.levelNum;
+}
+
 /**
  * 注册一个关卡数据。
  * @param {string} id   - 关卡 ID，如 'chapter-1/level-1'
@@ -18,6 +34,17 @@ export function registerLevel(id, data) {
     return;
   }
   levels[id] = data;
+}
+
+/**
+ * 批量注册关卡数据。
+ *
+ * @param {object[]} list - 关卡数据列表，需包含 id 字段
+ */
+export function registerLevels(list) {
+  for (var i = 0; i < list.length; i++) {
+    registerLevel(list[i].id, list[i]);
+  }
 }
 
 /**
@@ -34,14 +61,14 @@ export function getLevel(id) {
  * @returns {{ id: string, name: string, difficulty: number, chapterId: string, levelNum: number }[]}
  */
 export function getLevelList() {
-  return Object.keys(levels).map(function(id) {
-    var parts = id.split('/');
+  return Object.keys(levels).sort(compareLevelIds).map(function(id) {
+    var parts = parseLevelId(id);
     return {
       id: id,
       name: levels[id].name,
       difficulty: levels[id].difficulty,
-      chapterId: parts[0],
-      levelNum: parseInt(parts[1].replace('level-', ''), 10),
+      chapterId: parts.chapterId,
+      levelNum: parts.levelNum,
     };
   });
 }
@@ -64,4 +91,28 @@ export function getChapterLevels(chapterId) {
 export function getFirstLevelId() {
   var list = getLevelList();
   return list.length > 0 ? list[0].id : null;
+}
+
+/**
+ * 获取指定关卡之后的下一关 ID。
+ *
+ * @param {string} levelId - 当前关卡 ID
+ * @returns {string|null}
+ */
+export function getNextLevelId(levelId) {
+  var list = getLevelList();
+  for (var i = 0; i < list.length - 1; i++) {
+    if (list[i].id === levelId) return list[i + 1].id;
+  }
+  return null;
+}
+
+/**
+ * 判断指定关卡后面是否还有关卡。
+ *
+ * @param {string} levelId - 当前关卡 ID
+ * @returns {boolean}
+ */
+export function hasNextLevel(levelId) {
+  return getNextLevelId(levelId) !== null;
 }

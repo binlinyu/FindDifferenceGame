@@ -421,7 +421,6 @@ function onCanvasClick(screenX, screenY) {
 
 | 建议 | 说明 |
 |---|---|
-| 调试开关 | `DIFFGAME_DEBUG=true` 模式，阶段一桩实现天然支持调试 |
 | 关卡编辑器 | 独立 Node.js 脚本，不在游戏包内，使用 `encrypt()` 批量生成密文 |
 | 日志脱敏 | 任何 console 输出不得包含坐标信息，包括开发期 |
 
@@ -495,7 +494,7 @@ node tools/encrypt-levels.js
 
 ```javascript
 // 修改前
-differencesEncrypted: 'PLACEHOLDER',
+differencesEncrypted: '',
 
 // 修改后（从 levels_encrypted.json 复制对应值）
 differencesEncrypted: '{"ciphertext":"x9K3...==","iv":"aB7c...==","offsetSeed":"2847193847","version":1}',

@@ -1,0 +1,3124 @@
+软件名称：慧眼识图
+权利人：李彬
+版本号：V1.0
+
+===== 第 01 页 / 共 60 页 =====
+   1: // ===== FILE: game.js =====
+   2: // 抖音小游戏入口
+   3: import Main from './src/main';
+   4: 
+   5: var _canvas = tt.createCanvas();
+   6: var _sysInfo = tt.getSystemInfoSync();
+   7: var _dpr = _sysInfo.pixelRatio || 1;
+   8: _canvas.width = _sysInfo.windowWidth * _dpr;
+   9: _canvas.height = _sysInfo.windowHeight * _dpr;
+  10: 
+  11: GameGlobal.canvas = _canvas;
+  12: GameGlobal.DPR = _dpr;
+  13: 
+  14: // ★ 侧边栏复访监听 — 必须在入口尽早注册，审核强制要求
+  15: try {
+  16:   tt.onShow(function(res) {
+  17:     console.log('[game.js] tt.onShow, scene:', res && res.scene);
+  18:     if (res && res.scene === '021036') {
+  19:       tt.setStorageSync('sidebar_launch', true);
+  20:       console.log('[game.js] sidebar launch detected — reward flag set');
+  21:     }
+  22:   });
+  23: } catch (e) {
+  24:   console.warn('[game.js] tt.onShow registration failed:', e.message);
+  25: }
+  26: 
+  27: console.log('[game.js] Canvas:', _canvas.width + 'x' + _canvas.height);
+  28: 
+  29: new Main(_canvas, _sysInfo);
+  30: 
+  31: // ===== FILE: game.json =====
+  32: {
+  33:   "deviceOrientation": "portrait"
+  34: }
+  35: 
+  36: // ===== FILE: src/main.js =====
+  37: /**
+  38:  * 游戏主入口
+  39:  *
+  40:  * 负责：Canvas 初始化、场景切换、游戏主循环。
+  41:  */
+  42: 
+  43: import HomeScene from './scenes/homeScene';
+  44: import WorldScene from './scenes/worldScene';
+  45: import GameScene from './scenes/gameScene';
+  46: import ResultScene from './scenes/resultScene';
+  47: 
+  48: import { registerLevels } from './core/levelManager';
+  49: import { startBGM } from './core/platformAPI';
+  50: import { LEVELS } from './data/levels/index';
+
+===== 第 02 页 / 共 60 页 =====
+  51: 
+  52: 
+  53: 
+  54: // ---- Canvas + 屏幕信息 ----
+  55: // 写入 GameGlobal，所有场景通过 theme.js 的 sw()/sh()/baseEdge() 读取
+  56: 
+  57: 
+  58: registerLevels(LEVELS);
+  59: let ctx = null;
+  60: 
+  61: // ---- 主类 ----
+  62: 
+  63: export default class Main {
+  64:   /**
+  65:    * @param {HTMLCanvasElement} canvas
+  66:    * @param {{ windowWidth: number, windowHeight: number }} sysInfo
+  67:    */
+  68:   constructor(canvas, sysInfo) {
+  69:     // ★ 写入 GameGlobal，场景通过 theme.js 读取
+  70:     GameGlobal.SCREEN_WIDTH = sysInfo.windowWidth;
+  71:     GameGlobal.SCREEN_HEIGHT = sysInfo.windowHeight;
+  72: 
+  73:     // 安全区
+  74:     var safeArea = sysInfo.safeArea || {};
+  75:     GameGlobal.SAFE_TOP = safeArea.top || 0;
+  76:     GameGlobal.SAFE_BOTTOM = (sysInfo.windowHeight - (safeArea.bottom || sysInfo.windowHeight)) || 0;
+  77: 
+  78:     // 胶囊按钮位置（抖音右上角系统按钮）
+  79:     try {
+  80:       var capsule = tt.getMenuButtonBoundingClientRect();
+  81:       GameGlobal.CAPSULE_LEFT = capsule.left;
+  82:       GameGlobal.CAPSULE_TOP = capsule.top;
+  83:       GameGlobal.CAPSULE_BOTTOM = capsule.bottom;
+  84:       GameGlobal.CAPSULE_WIDTH = capsule.width;
+  85:       GameGlobal.CAPSULE_HEIGHT = capsule.height;
+  86:       GameGlobal.CAPSULE_CY = (capsule.top + capsule.bottom) / 2;
+  87:     } catch (e) {
+  88:       GameGlobal.CAPSULE_LEFT = sysInfo.windowWidth;
+  89:       GameGlobal.CAPSULE_CY = 0;
+  90:     }
+  91: 
+  92:     ctx = canvas.getContext('2d');
+  93:     if (!ctx) {
+  94:       console.error('[Main] FATAL: getContext("2d") returned null');
+  95:       throw new Error('Cannot get 2D context');
+  96:     }
+  97:     ctx.scale(GameGlobal.DPR || 1, GameGlobal.DPR || 1);
+  98: 
+  99:     console.log('[Main] Canvas:', canvas.width + 'x' + canvas.height,
+ 100:       'safe:', GameGlobal.SAFE_TOP + '/' + GameGlobal.SAFE_BOTTOM,
+
+===== 第 03 页 / 共 60 页 =====
+ 101:       'capsule:', GameGlobal.CAPSULE_LEFT);
+ 102: 
+ 103:     this.currentScene = null;
+ 104:     this.aniId = 0;
+ 105: 
+ 106:     // 暴露到全局，供场景调用 switchTo
+ 107:     GameGlobal.main = this;
+ 108: 
+ 109:     this._boot();
+ 110:   }
+ 111: 
+ 112:   /**
+ 113:    * 启动：进入首页
+ 114:    */
+ 115:   _boot() {
+ 116:     startBGM();
+ 117:     this.switchTo('home');
+ 118:     this._startLoop();
+ 119:   }
+ 120: 
+ 121:   /**
+ 122:    * 场景切换
+ 123:    *
+ 124:    * 支持 async init()：若场景的 init 返回 Promise 则 await 完成后再返回。
+ 125:    *
+ 126:    * @param {'home'|'game'|'result'} sceneName
+ 127:    * @param {object} params - 传递给场景构造函数的参数
+ 128:    */
+ 129:   async switchTo(sceneName, params = {}) {
+ 130:     if (this.currentScene && this.currentScene.destroy) {
+ 131:       this.currentScene.destroy();
+ 132:     }
+ 133: 
+ 134:     switch (sceneName) {
+ 135:       case 'home':
+ 136:         this.currentScene = new HomeScene();
+ 137:         break;
+ 138:       case 'world':
+ 139:         this.currentScene = new WorldScene(params);
+ 140:         break;
+ 141:       case 'game':
+ 142:         this.currentScene = new GameScene(params);
+ 143:         break;
+ 144:       case 'result':
+ 145:         this.currentScene = new ResultScene(params);
+ 146:         break;
+ 147:       default:
+ 148:         console.warn('[Main] Unknown scene:', sceneName);
+ 149:         return;
+ 150:     }
+
+===== 第 04 页 / 共 60 页 =====
+ 151: 
+ 152:     if (this.currentScene && this.currentScene.init) {
+ 153:       await this.currentScene.init();
+ 154:     }
+ 155:   }
+ 156: 
+ 157:   /**
+ 158:    * 启动帧循环
+ 159:    */
+ 160:   _startLoop() {
+ 161:     const loop = () => {
+ 162:       if (this.currentScene) {
+ 163:         try {
+ 164:           this.currentScene.update();
+ 165:           this.currentScene.render(ctx);
+ 166:         } catch (e) {
+ 167:           console.error('[Main] Frame error:', e.message);
+ 168:         }
+ 169:       }
+ 170:       this.aniId = requestAnimationFrame(loop);
+ 171:     };
+ 172: 
+ 173:     this.aniId = requestAnimationFrame(loop);
+ 174:   }
+ 175: }
+ 176: 
+ 177: // ===== FILE: src/config/theme.js =====
+ 178: /**
+ 179:  * 全局 UI 主题
+ 180:  *
+ 181:  * 所有尺寸以 min(windowWidth, windowHeight) 为基准边计算，禁止硬编码。
+ 182:  */
+ 183: 
+ 184: // ============================================================================
+ 185: // 基准尺寸获取
+ 186: // ============================================================================
+ 187: 
+ 188: /** @returns {number} 基准边 = min(width, height)，竖屏时即屏幕宽 */
+ 189: export function baseEdge() {
+ 190:   return Math.min(GameGlobal.SCREEN_WIDTH, GameGlobal.SCREEN_HEIGHT);
+ 191: }
+ 192: 
+ 193: /** @returns {number} 屏幕宽 */
+ 194: export function sw() { return GameGlobal.SCREEN_WIDTH; }
+ 195: 
+ 196: /** @returns {number} 屏幕高 */
+ 197: export function sh() { return GameGlobal.SCREEN_HEIGHT; }
+ 198: 
+ 199: /** @returns {number} 顶部安全区高度 */
+ 200: export function safeTop() { return GameGlobal.SAFE_TOP || 0; }
+
+===== 第 05 页 / 共 60 页 =====
+ 201: 
+ 202: /** @returns {number} 底部安全区高度 */
+ 203: export function safeBot() { return GameGlobal.SAFE_BOTTOM || 0; }
+ 204: 
+ 205: /** @returns {number} 胶囊按钮左边界（信息栏右侧不得超过此值-8） */
+ 206: export function capsuleLeft() { return GameGlobal.CAPSULE_LEFT || 9999; }
+ 207: 
+ 208: /** @returns {number} 胶囊按钮垂直中心点 */
+ 209: export function capsuleCY() { return GameGlobal.CAPSULE_CY || 0; }
+ 210: 
+ 211: /**
+ 212:  * 将值限制在 [min, max] 范围内。
+ 213:  */
+ 214: export function clamp(v, minV, maxV) {
+ 215:   return Math.max(minV, Math.min(maxV, v));
+ 216: }
+ 217: 
+ 218: // ============================================================================
+ 219: // 配色
+ 220: // ============================================================================
+ 221: 
+ 222: export const C = {
+ 223:   primary:     '#FF6B6B',
+ 224:   primaryDark: '#E05555',
+ 225:   success:     '#4ECB71',
+ 226:   disabled:    '#B0B0B0',
+ 227:   background:  '#F8F9FA',
+ 228:   card:        '#FFFFFF',
+ 229:   cardShadow:  'rgba(0,0,0,0.08)',
+ 230:   text:        '#2D3436',
+ 231:   textLight:   '#636E72',
+ 232:   textWhite:   '#FFFFFF',
+ 233:   gold:        '#FDCB6E',
+ 234:   timerWarn:   '#FF6B6B',
+ 235:   overlay:     'rgba(0,0,0,0.55)',
+ 236: };
+ 237: 
+ 238: // ============================================================================
+ 239: // 可点击区域最小尺寸（dp）
+ 240: // ============================================================================
+ 241: 
+ 242: export const MIN_TOUCH = 44;
+ 243: 
+ 244: // ============================================================================
+ 245: // 通用绘制工具
+ 246: // ============================================================================
+ 247: 
+ 248: /** 过滤非法数值，替换为 fallback */
+ 249: export function guard(v, fb) { fb = fb || 0; return isFinite(v) ? v : fb; }
+ 250: 
+
+===== 第 06 页 / 共 60 页 =====
+ 251: export function drawBgPaws(ctx, W, H) {
+ 252:   var paws = [[0.05,0.08],[0.18,0.06],[0.38,0.12],[0.55,0.05],[0.72,0.1],[0.88,0.07],[0.95,0.18],[0.1,0.3],[0.3,0.25],[0.55,0.28],[0.75,0.22],[0.92,0.32],[0.08,0.72],[0.22,0.85],[0.38,0.78],[0.55,0.88],[0.72,0.75],[0.85,0.9],[0.95,0.78],[0.12,0.95],[0.2,0.38],[0.4,0.35],[0.68,0.35],[0.85,0.38],[0.05,0.5],[0.22,0.5],[0.42,0.5],[0.62,0.5],[0.82,0.5],[0.35,0.62]];
+ 253:   for (var i = 0; i < paws.length; i++) {
+ 254:     var p = paws[i];
+ 255:     ctx.save();
+ 256:     ctx.globalAlpha = 0.22;
+ 257:     ctx.fillStyle = '#C49A6C';
+ 258:     ctx.translate(W * p[0], H * p[1]);
+ 259:     ctx.rotate(i * 0.6);
+ 260:     var sz = 18 + (i % 3) * 6;
+ 261:     ctx.beginPath(); ctx.arc(0, sz*0.2, sz*0.2, 0, Math.PI*2); ctx.fill();
+ 262:     ctx.beginPath(); ctx.arc(-sz*0.3, -sz*0.25, sz*0.1, 0, Math.PI*2); ctx.fill();
+ 263:     ctx.beginPath(); ctx.arc(-sz*0.1, -sz*0.32, sz*0.08, 0, Math.PI*2); ctx.fill();
+ 264:     ctx.beginPath(); ctx.arc(sz*0.1, -sz*0.32, sz*0.08, 0, Math.PI*2); ctx.fill();
+ 265:     ctx.beginPath(); ctx.arc(sz*0.3, -sz*0.25, sz*0.1, 0, Math.PI*2); ctx.fill();
+ 266:     ctx.restore();
+ 267:   }
+ 268: }
+ 269: 
+ 270: export function roundRect(ctx, x, y, w, h, r) {
+ 271:   ctx.beginPath();
+ 272:   ctx.moveTo(x + r, y);
+ 273:   ctx.lineTo(x + w - r, y);
+ 274:   ctx.arcTo(x + w, y, x + w, y + r, r);
+ 275:   ctx.lineTo(x + w, y + h - r);
+ 276:   ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
+ 277:   ctx.lineTo(x + r, y + h);
+ 278:   ctx.arcTo(x, y + h, x, y + h - r, r);
+ 279:   ctx.lineTo(x, y + r);
+ 280:   ctx.arcTo(x, y, x + r, y, r);
+ 281:   ctx.closePath();
+ 282: }
+ 283: 
+ 284: // ===== FILE: src/config/worlds.js =====
+ 285: /**
+ 286:  * 章节配置
+ 287:  *
+ 288:  * 每章固定 12 关。加新章只需在此追加一条即可。
+ 289:  */
+ 290: 
+ 291: export const WORLDS = [
+ 292:   { id: 'chapter-1', name: '萌宠乐园' },
+ 293:   { id: 'chapter-2', name: '蔬菜小镇' },
+ 294:   { id: 'chapter-3', name: '妙趣小镇' },
+ 295: ];
+ 296: 
+ 297: // ===== FILE: src/core/platformAPI.js =====
+ 298: /**
+ 299:  * 平台抽象层 — 抖音小游戏（ByteDance / tt API）
+ 300:  *
+
+===== 第 07 页 / 共 60 页 =====
+ 301:  * 封装广告、震动、分享、存储等平台能力，对外接口签名不变。
+ 302:  */
+ 303: 
+ 304: // ============================================================================
+ 305: // 广告单元 ID（替换为抖音后台的真实 ID）
+ 306: // ============================================================================
+ 307: 
+ 308: const AD_UNITS = {
+ 309:   rewardVideo: '******',
+ 310:   interstitial: '******',
+ 311: };
+ 312: 
+ 313: // ============================================================================
+ 314: // 广告
+ 315: // ============================================================================
+ 316: 
+ 317: /**
+ 318:  * 初始化广告模块。
+ 319:  * 抖音小游戏广告为按需创建，无需显式初始化。
+ 320:  *
+ 321:  * @returns {Promise<void>}
+ 322:  */
+ 323: export function initAds() {
+ 324:   console.log('[platformAPI] Ads ready (tt)');
+ 325:   return Promise.resolve();
+ 326: }
+ 327: 
+ 328: /**
+ 329:  * 展示激励视频广告。
+ 330:  *
+ 331:  * @returns {Promise<{ completed: boolean }>}
+ 332:  *   completed - true 表示用户完整看完广告，应发放奖励
+ 333:  */
+ 334: export function showRewardVideoAd() {
+ 335:   if (!AD_UNITS.rewardVideo) {
+ 336:     console.log('[platformAPI] showRewardVideoAd skipped (no adUnitId configured)');
+ 337:     return Promise.resolve({ completed: false });
+ 338:   }
+ 339: 
+ 340:   return new Promise((resolve) => {
+ 341:     if (typeof tt === 'undefined' || !tt.createRewardedVideoAd) {
+ 342:       resolve({ completed: false });
+ 343:       return;
+ 344:     }
+ 345: 
+ 346:     var settled = false;
+ 347:     var ad = null;
+ 348:     var finish = function (completed) {
+ 349:       if (settled) return;
+ 350:       settled = true;
+
+===== 第 08 页 / 共 60 页 =====
+ 351:       if (ad) { try { ad.destroy(); } catch (_) {} }
+ 352:       resolve({ completed: completed });
+ 353:     };
+ 354: 
+ 355:     try { ad = tt.createRewardedVideoAd({ adUnitId: AD_UNITS.rewardVideo }); }
+ 356:     catch (e) { resolve({ completed: false }); return; }
+ 357: 
+ 358:     ad.onLoad(function () { try { ad.show(); } catch (e) { finish(false); } });
+ 359:     ad.onError(function () { finish(false); });
+ 360:     ad.onClose(function (res) { finish(res && res.isEnded === true); });
+ 361: 
+ 362:     setTimeout(function () { if (!settled) finish(false); }, 30000);
+ 363:     ad.load();
+ 364:   });
+ 365: }
+ 366: 
+ 367: /**
+ 368:  * 展示插屏广告。
+ 369:  *
+ 370:  * @returns {Promise<void>}
+ 371:  */
+ 372: export function showInterstitialAd() {
+ 373:   if (!AD_UNITS.interstitial) {
+ 374:     console.log('[platformAPI] showInterstitialAd skipped (no adUnitId configured)');
+ 375:     return Promise.resolve();
+ 376:   }
+ 377: 
+ 378:   return new Promise((resolve) => {
+ 379:     if (typeof tt === 'undefined' || !tt.createInterstitialAd) {
+ 380:       resolve();
+ 381:       return;
+ 382:     }
+ 383: 
+ 384:     var settled = false;
+ 385:     var ad = null;
+ 386:     var finish = function () {
+ 387:       if (settled) return;
+ 388:       settled = true;
+ 389:       if (ad) { try { ad.destroy(); } catch (_) {} }
+ 390:       resolve();
+ 391:     };
+ 392: 
+ 393:     try { ad = tt.createInterstitialAd({ adUnitId: AD_UNITS.interstitial }); }
+ 394:     catch (e) { resolve(); return; }
+ 395: 
+ 396:     ad.onLoad(function () { try { ad.show(); } catch (e) { finish(); } });
+ 397:     ad.onError(function () { finish(); });
+ 398:     ad.onClose(function () { finish(); });
+ 399: 
+ 400:     setTimeout(function () { if (!settled) finish(); }, 10000);
+
+===== 第 09 页 / 共 60 页 =====
+ 401:     ad.load();
+ 402:   });
+ 403: }
+ 404: 
+ 405: // ============================================================================
+ 406: // 震动反馈
+ 407: // ============================================================================
+ 408: 
+ 409: /**
+ 410:  * 短震动（命中差异反馈）。
+ 411:  */
+ 412: export function vibrateShort() {
+ 413:   if (typeof tt !== 'undefined' && tt.vibrateShort) {
+ 414:     tt.vibrateShort({ type: 'light' });
+ 415:   }
+ 416: }
+ 417: 
+ 418: /**
+ 419:  * 长震动（错误/失败反馈）。
+ 420:  */
+ 421: export function vibrateLong() {
+ 422:   if (typeof tt !== 'undefined' && tt.vibrateLong) {
+ 423:     tt.vibrateLong();
+ 424:   }
+ 425: }
+ 426: 
+ 427: // ============================================================================
+ 428: // 音效
+ 429: // ============================================================================
+ 430: 
+ 431: var _audioCache = {};
+ 432: 
+ 433: function _getAudio(src) {
+ 434:   if (_audioCache[src]) return _audioCache[src];
+ 435:   if (typeof tt === 'undefined' || !tt.createInnerAudioContext) return null;
+ 436:   var a = tt.createInnerAudioContext();
+ 437:   a.src = src;
+ 438:   _audioCache[src] = a;
+ 439:   return a;
+ 440: }
+ 441: 
+ 442: function _play(src) {
+ 443:   var a = _getAudio(src);
+ 444:   if (!a) return;
+ 445:   try { a.seek(0); } catch (_) {}
+ 446:   a.play();
+ 447: }
+ 448: 
+ 449: export function playHitSound()     { _play('assets/audio/hit.m4a'); }
+ 450: export function playMissSound()    { _play('assets/audio/miss.m4a'); }
+
+===== 第 10 页 / 共 60 页 =====
+ 451: export function playCompleteSound(){ _play('assets/audio/complete.m4a'); }
+ 452: export function playTimeUpSound()  { _play('assets/audio/timeup.m4a'); }
+ 453: 
+ 454: // ============================================================================
+ 455: // 背景音乐
+ 456: // ============================================================================
+ 457: 
+ 458: var _bgm = null;
+ 459: var _bgmOn = true;
+ 460: 
+ 461: export function startBGM() {
+ 462:   if (_bgm) return;
+ 463:   if (typeof tt === 'undefined' || !tt.createInnerAudioContext) return;
+ 464:   _bgm = tt.createInnerAudioContext();
+ 465:   _bgm.src = 'assets/audio/gymnopedieno1.mp3';
+ 466:   _bgm.loop = true;
+ 467:   _bgm.autoplay = true;
+ 468:   _bgm.volume = 0.5;
+ 469:   _bgmOn = true;
+ 470: }
+ 471: 
+ 472: export function stopBGM() {
+ 473:   if (_bgm) { try { _bgm.stop(); _bgm.destroy(); } catch (_) {} _bgm = null; }
+ 474:   _bgmOn = false;
+ 475: }
+ 476: 
+ 477: export function isBgmOn() { return _bgmOn; }
+ 478: 
+ 479: export function toggleBgm() {
+ 480:   if (_bgmOn) stopBGM(); else startBGM();
+ 481:   return _bgmOn;
+ 482: }
+ 483: 
+ 484: // ============================================================================
+ 485: // 分享
+ 486: // ============================================================================
+ 487: 
+ 488: /**
+ 489:  * 分享游戏。
+ 490:  *
+ 491:  * @param {object} options
+ 492:  * @param {string} options.title    - 分享标题
+ 493:  * @param {string} options.imageUrl - 分享图片
+ 494:  * @returns {Promise<void>}
+ 495:  */
+ 496: export function shareGame(options = {}) {
+ 497:   if (typeof tt !== 'undefined' && tt.shareAppMessage) {
+ 498:     tt.shareAppMessage({
+ 499:       title: options.title || '慧眼识图',
+ 500:       imageUrl: options.imageUrl || '',
+
+===== 第 11 页 / 共 60 页 =====
+ 501:     });
+ 502:   }
+ 503:   return Promise.resolve();
+ 504: }
+ 505: 
+ 506: // ============================================================================
+ 507: // 存储
+ 508: // ============================================================================
+ 509: 
+ 510: /**
+ 511:  * 读取本地存储。
+ 512:  *
+ 513:  * @param {string} key
+ 514:  * @param {*}      defaultValue
+ 515:  * @returns {*}
+ 516:  */
+ 517: export function getStorage(key, defaultValue) {
+ 518:   if (typeof tt !== 'undefined' && tt.getStorageSync) {
+ 519:     try {
+ 520:       const val = tt.getStorageSync(key);
+ 521:       return val != null && val !== '' ? val : defaultValue;
+ 522:     } catch (_) {
+ 523:       return defaultValue;
+ 524:     }
+ 525:   }
+ 526:   return defaultValue;
+ 527: }
+ 528: 
+ 529: /**
+ 530:  * 写入本地存储。
+ 531:  *
+ 532:  * @param {string} key
+ 533:  * @param {*}      value
+ 534:  */
+ 535: export function setStorage(key, value) {
+ 536:   if (typeof tt !== 'undefined' && tt.setStorageSync) {
+ 537:     try {
+ 538:       tt.setStorageSync(key, value);
+ 539:     } catch (e) {
+ 540:       console.warn('[platformAPI] setStorage failed:', e);
+ 541:     }
+ 542:   }
+ 543: }
+ 544: 
+ 545: // ============================================================================
+ 546: // 关卡进度
+ 547: // ============================================================================
+ 548: 
+ 549: const PROGRESS_KEY = 'fd_progress';
+ 550: 
+
+===== 第 12 页 / 共 60 页 =====
+ 551: /**
+ 552:  * 获取关卡进度。
+ 553:  * @returns {{ unlockedLevel: number, stars: Record<string, number> }}
+ 554:  */
+ 555: export function getProgress() {
+ 556:   var p = getStorage(PROGRESS_KEY, {
+ 557:     unlockedChapters: {},
+ 558:     unlockedLevel: {},
+ 559:     stars: {},
+ 560:     highScores: {},
+ 561:     firstScores: {},
+ 562:     dailyTasks: {},
+ 563:     oneTimeTasks: {},
+ 564:     tickets: {},
+ 565:   });
+ 566:   if (typeof p.unlockedChapters !== 'object') p.unlockedChapters = {};
+ 567:   if (typeof p.unlockedLevel !== 'object') p.unlockedLevel = {};
+ 568:   _ensureUnlockDefaults(p);
+ 569:   _ensureTickets(p);
+ 570:   return p;
+ 571: }
+ 572: 
+ 573: function _ensureUnlockDefaults(progress) {
+ 574:   progress.unlockedChapters['chapter-1'] = true;
+ 575:   progress.unlockedLevel['chapter-1/level-1'] = true;
+ 576: }
+ 577: 
+ 578: function _ensureTickets(progress) {
+ 579:   if (!progress.tickets || typeof progress.tickets !== 'object') {
+ 580:     progress.tickets = {};
+ 581:   }
+ 582:   progress.tickets.time = Math.max(0, progress.tickets.time || 0);
+ 583:   progress.tickets.hint = Math.max(0, progress.tickets.hint || 0);
+ 584: }
+ 585: 
+ 586: function _grantTickets(progress, reward) {
+ 587:   if (!reward) return;
+ 588:   _ensureTickets(progress);
+ 589:   progress.tickets.time += Math.max(0, reward.time || 0);
+ 590:   progress.tickets.hint += Math.max(0, reward.hint || 0);
+ 591: }
+ 592: 
+ 593: export function getTickets() {
+ 594:   var p = getProgress();
+ 595:   return {
+ 596:     time: p.tickets.time,
+ 597:     hint: p.tickets.hint,
+ 598:   };
+ 599: }
+ 600: 
+
+===== 第 13 页 / 共 60 页 =====
+ 601: var _todayKey = null;
+ 602: function _dateKey() {
+ 603:   if (!_todayKey) { var d = new Date(); _todayKey = d.getFullYear() + '-' + (d.getMonth()+1) + '-' + d.getDate(); }
+ 604:   return _todayKey;
+ 605: }
+ 606: 
+ 607: export function claimDailyTask(taskId, reward) {
+ 608:   var p = getProgress();
+ 609:   p.dailyTasks = p.dailyTasks || {};
+ 610:   var key = _dateKey();
+ 611:   p.dailyTasks[key] = p.dailyTasks[key] || {};
+ 612:   if (p.dailyTasks[key][taskId]) return { success: false, already: true };
+ 613:   p.dailyTasks[key][taskId] = true;
+ 614:   _grantTickets(p, reward);
+ 615:   setStorage(PROGRESS_KEY, p);
+ 616:   return { success: true, tickets: getTickets() };
+ 617: }
+ 618: 
+ 619: export function isDailyTaskDone(taskId) {
+ 620:   var p = getProgress();
+ 621:   p.dailyTasks = p.dailyTasks || {};
+ 622:   var tasks = p.dailyTasks[_dateKey()];
+ 623:   return tasks ? !!tasks[taskId] : false;
+ 624: }
+ 625: 
+ 626: // ============================================================================
+ 627: // 一次性任务（添加到桌面、订阅）
+ 628: // ============================================================================
+ 629: 
+ 630: /**
+ 631:  * 领取一次性任务奖励。
+ 632:  * @param {string} taskId - 'desktop' | 'subscribe'
+ 633:  * @returns {{ success: boolean, already: boolean }}
+ 634:  */
+ 635: export function claimOnceTask(taskId, reward) {
+ 636:   var p = getProgress();
+ 637:   p.oneTimeTasks = p.oneTimeTasks || {};
+ 638:   if (p.oneTimeTasks[taskId]) return { success: false, already: true };
+ 639:   p.oneTimeTasks[taskId] = true;
+ 640:   _grantTickets(p, reward);
+ 641:   setStorage(PROGRESS_KEY, p);
+ 642:   return { success: true, tickets: getTickets() };
+ 643: }
+ 644: 
+ 645: export function consumeTimeTicket() {
+ 646:   var p = getProgress();
+ 647:   if (p.tickets.time <= 0) return false;
+ 648:   p.tickets.time--;
+ 649:   setStorage(PROGRESS_KEY, p);
+ 650:   return true;
+
+===== 第 14 页 / 共 60 页 =====
+ 651: }
+ 652: 
+ 653: export function consumeHintTicket() {
+ 654:   var p = getProgress();
+ 655:   if (p.tickets.hint <= 0) return false;
+ 656:   p.tickets.hint--;
+ 657:   setStorage(PROGRESS_KEY, p);
+ 658:   return true;
+ 659: }
+ 660: 
+ 661: /**
+ 662:  * 检查一次性任务是否已完成。
+ 663:  * @param {string} taskId
+ 664:  * @returns {boolean}
+ 665:  */
+ 666: export function isOnceTaskDone(taskId) {
+ 667:   var p = getProgress();
+ 668:   p.oneTimeTasks = p.oneTimeTasks || {};
+ 669:   return !!p.oneTimeTasks[taskId];
+ 670: }
+ 671: 
+ 672: /**
+ 673:  * 调起抖音添加到桌面弹窗。
+ 674:  */
+ 675: export function addToDesktop() {
+ 676:   if (typeof tt !== 'undefined' && tt.addDesktopApp) {
+ 677:     tt.addDesktopApp({});
+ 678:   }
+ 679: }
+ 680: 
+ 681: /**
+ 682:  * 调起抖音订阅消息弹窗。
+ 683:  */
+ 684: export function subscribeMessage() {
+ 685:   if (typeof tt !== 'undefined' && tt.subscribeAppMsg) {
+ 686:     tt.subscribeAppMsg({});
+ 687:   }
+ 688: }
+ 689: 
+ 690: export function openSidebar() {
+ 691:   if (typeof tt !== 'undefined' && tt.navigateToScene) {
+ 692:     tt.navigateToScene({ scene: 'sidebar' });
+ 693:   }
+ 694: }
+ 695: 
+ 696: export function hasSidebarLaunch() {
+ 697:   return !!getStorage('sidebar_launch', false);
+ 698: }
+ 699: 
+ 700: function _chapterIdFromLevel(levelId) {
+
+===== 第 15 页 / 共 60 页 =====
+ 701:   return levelId.split('/')[0];
+ 702: }
+ 703: 
+ 704: export function isChapterUnlocked(chapterId, progress) {
+ 705:   var p = progress || getProgress();
+ 706:   return chapterId === 'chapter-1' || !!(p.unlockedChapters && p.unlockedChapters[chapterId]);
+ 707: }
+ 708: 
+ 709: export function isLevelUnlocked(levelId, progress) {
+ 710:   var p = progress || getProgress();
+ 711:   return levelId === 'chapter-1/level-1' || !!(p.unlockedLevel && p.unlockedLevel[levelId]);
+ 712: }
+ 713: 
+ 714: export function unlockChapter(chapterId, firstLevelId) {
+ 715:   var p = getProgress();
+ 716:   p.unlockedChapters = p.unlockedChapters || {};
+ 717:   p.unlockedLevel = p.unlockedLevel || {};
+ 718:   p.unlockedChapters[chapterId] = true;
+ 719:   if (firstLevelId) p.unlockedLevel[firstLevelId] = true;
+ 720:   setStorage(PROGRESS_KEY, p);
+ 721:   return p;
+ 722: }
+ 723: 
+ 724: export function unlockLevel(levelId) {
+ 725:   var p = getProgress();
+ 726:   p.unlockedChapters = p.unlockedChapters || {};
+ 727:   p.unlockedLevel = p.unlockedLevel || {};
+ 728:   p.unlockedChapters[_chapterIdFromLevel(levelId)] = true;
+ 729:   p.unlockedLevel[levelId] = true;
+ 730:   setStorage(PROGRESS_KEY, p);
+ 731:   return p;
+ 732: }
+ 733: 
+ 734: /**
+ 735:  * 保存关卡进度。
+ 736:  * @param {string} levelId       - 关卡 ID，如 'chapter-1/level-5'
+ 737:  * @param {number} stars         - 星级 (1-3)
+ 738:  * @param {boolean} isUnlockNext - 是否解锁下一关
+ 739:  * @param {string} nextId        - 下一关的 ID，用于解锁
+ 740:  */
+ 741: export function saveProgress(levelId, stars, isUnlockNext, nextId) {
+ 742:   const progress = getProgress();
+ 743: 
+ 744:   // ★ 兼容旧格式：老版 unlockedLevel 存数字，新版存对象
+ 745:   if (typeof progress.unlockedLevel !== 'object') progress.unlockedLevel = {};
+ 746: 
+ 747:   // 更新星级（保留最高）
+ 748:   progress.stars = progress.stars || {};
+ 749:   progress.stars[levelId] = Math.max(progress.stars[levelId] || 0, stars);
+ 750: 
+
+===== 第 16 页 / 共 60 页 =====
+ 751:   // 解锁下一关
+ 752:   if (isUnlockNext && nextId) {
+ 753:     progress.unlockedLevel[nextId] = true;
+ 754:     progress.unlockedChapters = progress.unlockedChapters || {};
+ 755:     progress.unlockedChapters[_chapterIdFromLevel(nextId)] = true;
+ 756:   }
+ 757: 
+ 758:   setStorage(PROGRESS_KEY, progress);
+ 759: }
+ 760: 
+ 761: export function saveFirstScore(levelId, score) {
+ 762:   var p = getProgress();
+ 763:   p.firstScores = p.firstScores || {};
+ 764:   if (p.firstScores[levelId] == null) p.firstScores[levelId] = score;
+ 765:   setStorage(PROGRESS_KEY, p);
+ 766: }
+ 767: 
+ 768: export function saveHighScore(levelId, score) {
+ 769:   var p = getProgress();
+ 770:   p.highScores = p.highScores || {};
+ 771:   p.highScores[levelId] = Math.max(p.highScores[levelId] || 0, score);
+ 772:   setStorage(PROGRESS_KEY, p);
+ 773: }
+ 774: 
+ 775: // ===== FILE: src/core/levelManager.js =====
+ 776: /**
+ 777:  * 关卡管理器
+ 778:  *
+ 779:  * 负责关卡的注册、查询和加载。
+ 780:  * 支持按章节分组，关卡 ID 格式：chapter-X/level-Y
+ 781:  */
+ 782: 
+ 783: const levels = {};
+ 784: 
+ 785: function parseLevelId(id) {
+ 786:   var parts = id.split('/');
+ 787:   return {
+ 788:     chapterId: parts[0],
+ 789:     chapterNum: parseInt(parts[0].replace('chapter-', ''), 10),
+ 790:     levelNum: parseInt(parts[1].replace('level-', ''), 10),
+ 791:   };
+ 792: }
+ 793: 
+ 794: function compareLevelIds(a, b) {
+ 795:   var pa = parseLevelId(a);
+ 796:   var pb = parseLevelId(b);
+ 797:   if (pa.chapterNum !== pb.chapterNum) return pa.chapterNum - pb.chapterNum;
+ 798:   return pa.levelNum - pb.levelNum;
+ 799: }
+ 800: 
+
+===== 第 17 页 / 共 60 页 =====
+ 801: /**
+ 802:  * 注册一个关卡数据。
+ 803:  * @param {string} id   - 关卡 ID，如 'chapter-1/level-1'
+ 804:  * @param {object} data - 关卡数据对象
+ 805:  */
+ 806: export function registerLevel(id, data) {
+ 807:   if (!id || !data) {
+ 808:     console.warn('[levelManager] registerLevel: invalid arguments', id, data);
+ 809:     return;
+ 810:   }
+ 811:   levels[id] = data;
+ 812: }
+ 813: 
+ 814: /**
+ 815:  * 批量注册关卡数据。
+ 816:  *
+ 817:  * @param {object[]} list - 关卡数据列表，需包含 id 字段
+ 818:  */
+ 819: export function registerLevels(list) {
+ 820:   for (var i = 0; i < list.length; i++) {
+ 821:     registerLevel(list[i].id, list[i]);
+ 822:   }
+ 823: }
+ 824: 
+ 825: /**
+ 826:  * 获取指定关卡的数据。
+ 827:  * @param {string} id - 关卡 ID
+ 828:  * @returns {object|undefined}
+ 829:  */
+ 830: export function getLevel(id) {
+ 831:   return levels[id];
+ 832: }
+ 833: 
+ 834: /**
+ 835:  * 获取所有已注册关卡列表。
+ 836:  * @returns {{ id: string, name: string, difficulty: number, chapterId: string, levelNum: number }[]}
+ 837:  */
+ 838: export function getLevelList() {
+ 839:   return Object.keys(levels).sort(compareLevelIds).map(function(id) {
+ 840:     var parts = parseLevelId(id);
+ 841:     return {
+ 842:       id: id,
+ 843:       name: levels[id].name,
+ 844:       difficulty: levels[id].difficulty,
+ 845:       chapterId: parts.chapterId,
+ 846:       levelNum: parts.levelNum,
+ 847:     };
+ 848:   });
+ 849: }
+ 850: 
+
+===== 第 18 页 / 共 60 页 =====
+ 851: /**
+ 852:  * 获取指定章节的关卡列表。
+ 853:  * @param {string} chapterId - 如 'chapter-1'
+ 854:  * @returns {{ id: string, name: string, difficulty: number, levelNum: number }[]}
+ 855:  */
+ 856: export function getChapterLevels(chapterId) {
+ 857:   return getLevelList().filter(function(item) {
+ 858:     return item.chapterId === chapterId;
+ 859:   });
+ 860: }
+ 861: 
+ 862: /**
+ 863:  * 获取第一个解锁的关卡 ID（默认第一章节第一关）。
+ 864:  * @returns {string}
+ 865:  */
+ 866: export function getFirstLevelId() {
+ 867:   var list = getLevelList();
+ 868:   return list.length > 0 ? list[0].id : null;
+ 869: }
+ 870: 
+ 871: /**
+ 872:  * 获取指定关卡之后的下一关 ID。
+ 873:  *
+ 874:  * @param {string} levelId - 当前关卡 ID
+ 875:  * @returns {string|null}
+ 876:  */
+ 877: export function getNextLevelId(levelId) {
+ 878:   var list = getLevelList();
+ 879:   for (var i = 0; i < list.length - 1; i++) {
+ 880:     if (list[i].id === levelId) return list[i + 1].id;
+ 881:   }
+ 882:   return null;
+ 883: }
+ 884: 
+ 885: /**
+ 886:  * 判断指定关卡后面是否还有关卡。
+ 887:  *
+ 888:  * @param {string} levelId - 当前关卡 ID
+ 889:  * @returns {boolean}
+ 890:  */
+ 891: export function hasNextLevel(levelId) {
+ 892:   return getNextLevelId(levelId) !== null;
+ 893: }
+ 894: 
+ 895: // ===== FILE: src/core/validator.js =====
+ 896: /**
+ 897:  * validator.js — 本地校验模块
+ 898:  *
+ 899:  * 负责判定玩家点击坐标是否命中差异区域。
+ 900:  * 内部调用 crypto.decrypt() 解密关卡数据后做命中测试。
+
+===== 第 19 页 / 共 60 页 =====
+ 901:  *
+ 902:  * ## 工程约束
+ 903:  * - 仅 named export
+ 904:  * - core/ 层不得引用 scenes/ 或 components/
+ 905:  * - 所有 public 函数必须有完整 JSDoc
+ 906:  * - 坐标系以关卡图片左上角为原点，像素单位
+ 907:  *
+ 908:  * ## 数据流
+ 909:  *
+ 910:  *   关卡进入 → loadLevelData(levelData) [sync，解密 + 缓存]
+ 911:  *   玩家点击 → validateClick(x, y, levelData, foundSet) [sync，命中测试]
+ 912:  *   关卡退出 → unloadLevel(levelId) [清除缓存]
+ 913:  *
+ 914:  * ## 解密时机
+ 915:  *
+ 916:  * 采用"关卡加载时一次性解密并缓存"策略：
+ 917:  * - gameScene 在进入关卡时调用 await loadLevelData(levelData) 完成解密
+ 918:  * - validateClick 仅做同步命中测试，不触发异步解密
+ 919:  * - 优势：消除重复解密开销；减少解密代码路径的调用频率，降低时序分析风险
+ 920:  * - 内存安全：unloadLevel() 清除缓存，切后台时可通过 destroyCache() 全部清除
+ 921:  *
+ 922:  * ## 反作弊策略（阶段二可选接入）
+ 923:  *
+ 924:  * 以下增强在阶段一中以注释形式预留，阶段二按需激活：
+ 925:  * - 函数完整性校验（crypto.verifyIntegrity）
+ 926:  * - 调试环境检测（console 属性数量 / debugger 语句耗时 / wx API）
+ 927:  * - 点击时间节奏检测（人类反应时间 200ms-2000ms，脚本通常 < 50ms）
+ 928:  */
+ 929: 
+ 930: import { decrypt, getKey } from './crypto.js';
+ 931: 
+ 932: // ============================================================================
+ 933: // 模块级缓存
+ 934: // ============================================================================
+ 935: 
+ 936: /**
+ 937:  * 解密后的差异区域缓存。
+ 938:  * key: levelId (string, e.g. 'chapter-1/level-1')
+ 939:  * value: DifferenceRegion[]
+ 940:  *
+ 941:  * @type {Map<string, import('./crypto.js').DifferenceRegion[]>}
+ 942:  */
+ 943: const diffCache = new Map();
+ 944: 
+ 945: /**
+ 946:  * 已就绪的关卡 ID 集合。
+ 947:  * 用于快速判断某关卡数据是否已解密载入。
+ 948:  *
+ 949:  * @type {Set<string>}
+ 950:  */
+
+===== 第 20 页 / 共 60 页 =====
+ 951: const readyLevels = new Set();
+ 952: 
+ 953: // ============================================================================
+ 954: // 密钥管理
+ 955: // ============================================================================
+ 956: 
+ 957: /** @type {Uint8Array|null} */
+ 958: let cryptoKey = null;
+ 959: 
+ 960: function resolveKey() {
+ 961:   if (!cryptoKey) {
+ 962:     cryptoKey = getKey();
+ 963:   }
+ 964:   return cryptoKey;
+ 965: }
+ 966: 
+ 967: // ============================================================================
+ 968: // 命中测试（几何算法）
+ 969: // ============================================================================
+ 970: 
+ 971: /**
+ 972:  * 圆形命中测试：判断点 (px, py) 是否在圆心 (cx, cy)、半径 r 的圆内。
+ 973:  *
+ 974:  * 使用平方距离比较，避免 Math.sqrt 调用。
+ 975:  *
+ 976:  * @param {number} px - 点击 X
+ 977:  * @param {number} py - 点击 Y
+ 978:  * @param {{x: number, y: number}} center - 圆心
+ 979:  * @param {number} radius - 半径
+ 980:  * @returns {boolean} 是否命中
+ 981:  */
+ 982: function hitTestCircle(px, py, center, radius) {
+ 983:   const dx = px - center.x;
+ 984:   const dy = py - center.y;
+ 985:   return dx * dx + dy * dy <= radius * radius;
+ 986: }
+ 987: 
+ 988: /**
+ 989:  * 多边形命中测试：射线法判断点是否在多边形内部。
+ 990:  *
+ 991:  * 从点向正右方发射水平射线，统计与多边形各边的交点数量。
+ 992:  * 奇数个交点在内部，偶数个在外部。
+ 993:  *
+ 994:  * @param {number} px - 点击 X
+ 995:  * @param {number} py - 点击 Y
+ 996:  * @param {Array<{x: number, y: number}>} vertices - 多边形顶点
+ 997:  * @returns {boolean} 是否命中
+ 998:  */
+ 999: function hitTestPolygon(px, py, vertices) {
+1000:   let inside = false;
+
+===== 第 21 页 / 共 60 页 =====
+1001:   const n = vertices.length;
+1002:   for (let i = 0, j = n - 1; i < n; j = i++) {
+1003:     const xi = vertices[i].x;
+1004:     const yi = vertices[i].y;
+1005:     const xj = vertices[j].x;
+1006:     const yj = vertices[j].y;
+1007: 
+1008:     // 检查射线是否与边 (i, j) 相交
+1009:     if ((yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) {
+1010:       inside = !inside;
+1011:     }
+1012:   }
+1013:   return inside;
+1014: }
+1015: 
+1016: /**
+1017:  * 判定点是否命中一个差异区域（内部调度）。
+1018:  *
+1019:  * @param {number} clickX - 点击 X
+1020:  * @param {number} clickY - 点击 Y
+1021:  * @param {import('./crypto.js').DifferenceRegion} diff - 单个差异区域
+1022:  * @returns {boolean} 是否命中
+1023:  */
+1024: function testHit(clickX, clickY, diff) {
+1025:   if (diff.type === 'circle') {
+1026:     return hitTestCircle(clickX, clickY, diff.center, diff.radius);
+1027:   }
+1028:   if (diff.type === 'polygon') {
+1029:     return hitTestPolygon(clickX, clickY, diff.vertices);
+1030:   }
+1031:   return false;
+1032: }
+1033: 
+1034: // ============================================================================
+1035: // 缓存管理（公开 API）
+1036: // ============================================================================
+1037: 
+1038: /**
+1039:  * 加载关卡差异数据（异步解密 + 缓存）。
+1040:  *
+1041:  * 在进入关卡时调用一次，完成解密后将数据缓存在模块级 Map 中。
+1042:  * 后续 validateClick 从缓存读取，无需重复解密。
+1043:  *
+1044:  * @param {object} levelData - 关卡数据对象（level-xxx.js 的 default export）
+1045:  * @returns {Promise<import('./crypto.js').DifferenceRegion[]>} 解密后的差异区域数组
+1046:  */
+1047: export function loadLevelData(levelData) {
+1048:   const levelId = levelData.id;
+1049: 
+1050:   // 已缓存，直接返回
+
+===== 第 22 页 / 共 60 页 =====
+1051:   if (readyLevels.has(levelId)) {
+1052:     return diffCache.get(levelId);
+1053:   }
+1054: 
+1055:   const key = resolveKey();
+1056:   const diffs = decrypt(levelData.differencesEncrypted, key);
+1057: 
+1058:   diffCache.set(levelId, diffs);
+1059:   readyLevels.add(levelId);
+1060:   return diffs;
+1061: }
+1062: 
+1063: /**
+1064:  * 卸载关卡缓存数据。
+1065:  *
+1066:  * 关卡退出时调用，清除解密数据以释放内存并降低 dump 分析风险。
+1067:  *
+1068:  * @param {string} levelId - 关卡 ID（如 'chapter-1/level-1'）
+1069:  */
+1070: export function unloadLevel(levelId) {
+1071:   const diffs = diffCache.get(levelId);
+1072:   if (diffs) {
+1073:     // 覆写数组内容（降低内存扫描风险）
+1074:     for (const d of diffs) {
+1075:       if (d.center) { d.center.x = 0; d.center.y = 0; }
+1076:       if (d.vertices) {
+1077:         for (const v of d.vertices) { v.x = 0; v.y = 0; }
+1078:       }
+1079:     }
+1080:   }
+1081:   diffCache.delete(levelId);
+1082:   readyLevels.delete(levelId);
+1083: }
+1084: 
+1085: /**
+1086:  * 销毁全部缓存和密钥。
+1087:  *
+1088:  * 抖音小游戏切后台时建议调用，回前台后需重新 loadLevelData。
+1089:  */
+1090: export function destroyCache() {
+1091:   diffCache.clear();
+1092:   readyLevels.clear();
+1093:   cryptoKey = null;
+1094: }
+1095: 
+1096: // ============================================================================
+1097: // 校验 API
+1098: // ============================================================================
+1099: 
+1100: /**
+
+===== 第 23 页 / 共 60 页 =====
+1101:  * 校验玩家点击是否命中某个未找到的差异区域。
+1102:  *
+1103:  * 要求先调用 loadLevelData() 完成解密，否则返回 { hit: false }。
+1104:  * 遍历缓存中的差异区域做命中测试，跳过 foundSet 中已找到的区域。
+1105:  *
+1106:  * @param {number}      clickX    - 玩家点击的 x 坐标（canvas / 图片坐标系）
+1107:  * @param {number}      clickY    - 玩家点击的 y 坐标（canvas / 图片坐标系）
+1108:  * @param {object}      levelData - 关卡数据对象（需含 id 字段）
+1109:  * @param {Set<number>} foundSet  - 已找到的差异 ID 集合
+1110:  * @returns {{ hit: boolean, diffId?: number }}
+1111:  *   hit    - true 表示命中一个未找到的差异区域
+1112:  *   diffId - 命中的差异 ID（仅 hit=true 时有效，从 1 开始）
+1113:  */
+1114: export function validateClick(clickX, clickY, levelData, foundSet) {
+1115:   const levelId = levelData.id;
+1116:   const diffs = diffCache.get(levelId);
+1117: 
+1118:   // 缓存未命中：关卡数据尚未加载，返回 false
+1119:   if (!diffs) {
+1120:     return { hit: false };
+1121:   }
+1122: 
+1123:   for (const diff of diffs) {
+1124:     if (foundSet.has(diff.id)) continue;
+1125:     if (testHit(clickX, clickY, diff)) {
+1126:       return { hit: true, diffId: diff.id };
+1127:     }
+1128:   }
+1129:   return { hit: false };
+1130: }
+1131: 
+1132: /**
+1133:  * 对已解密数组做命中测试（供预解密场景使用）。
+1134:  *
+1135:  * @param {number}             clickX   - 玩家点击的 x 坐标
+1136:  * @param {number}             clickY   - 玩家点击的 y 坐标
+1137:  * @param {DifferenceRegion[]} diffs    - 差异区域明文数组（已解密）
+1138:  * @param {Set<number>}        foundSet - 已找到的差异 ID 集合
+1139:  * @returns {{ hit: boolean, diffId?: number }}
+1140:  */
+1141: export function findHit(clickX, clickY, diffs, foundSet) {
+1142:   for (const diff of diffs) {
+1143:     if (foundSet.has(diff.id)) continue;
+1144:     if (testHit(clickX, clickY, diff)) {
+1145:       return { hit: true, diffId: diff.id };
+1146:     }
+1147:   }
+1148:   return { hit: false };
+1149: }
+1150: 
+
+===== 第 24 页 / 共 60 页 =====
+1151: /**
+1152:  * 获取关卡的差异明文数组。
+1153:  *
+1154:  * 优先从缓存读取；缓存未命中时自动调用 loadLevelData() 完成解密。
+1155:  *
+1156:  * @param {object} levelData - 关卡数据对象（需含 id 字段）
+1157:  * @returns {Promise<import('./crypto.js').DifferenceRegion[]>} 差异区域明文数组
+1158:  */
+1159: export function getDifferences(levelData) {
+1160:   const cached = diffCache.get(levelData.id);
+1161:   if (cached) return cached;
+1162:   return loadLevelData(levelData);
+1163: }
+1164: 
+1165: /**
+1166:  * 返回尚未找到的差异数量。
+1167:  *
+1168:  * @param {Set<number>} foundSet   - 已找到的差异 ID 集合
+1169:  * @param {number}      totalCount - 差异总数（取自 levelData.totalDifferences）
+1170:  * @returns {number} 剩余未找到的差异数
+1171:  */
+1172: export function getRemainingCount(foundSet, totalCount) {
+1173:   return totalCount - foundSet.size;
+1174: }
+1175: 
+1176: /**
+1177:  * 判断是否已找齐全部差异。
+1178:  *
+1179:  * @param {Set<number>} foundSet   - 已找到的差异 ID 集合
+1180:  * @param {number}      totalCount - 差异总数（取自 levelData.totalDifferences）
+1181:  * @returns {boolean} 是否全部找到
+1182:  */
+1183: export function isAllFound(foundSet, totalCount) {
+1184:   return foundSet.size >= totalCount;
+1185: }
+1186: 
+1187: // ============================================================================
+1188: // 可选增强（阶段二 — 反调试 / 反作弊）
+1189: //
+1190: // 以下代码以注释形式预留，阶段二按需激活。
+1191: // 详见 docs/SECURITY_DESIGN.md §6。
+1192: // ============================================================================
+1193: 
+1194: // /**
+1195: //  * 点击节奏检测器（防止脚本高速连点）。
+1196: //  */
+1197: // export class ClickRhythmDetector {
+1198: //   #lastTime = 0;
+1199: //   #anomaly = 0;
+1200: //
+
+===== 第 25 页 / 共 60 页 =====
+1201: //   record() {
+1202: //     const now = Date.now();
+1203: //     const interval = now - this.#lastTime;
+1204: //     this.#lastTime = now;
+1205: //     if (interval < 50)      this.#anomaly += 3;
+1206: //     else if (interval < 150) this.#anomaly += 1;
+1207: //     else                     this.#anomaly = Math.max(0, this.#anomaly - 0.5);
+1208: //     if (this.#anomaly > 20) return 'blocked';
+1209: //     if (this.#anomaly > 10) return 'suspicious';
+1210: //     return 'normal';
+1211: //   }
+1212: // }
+1213: 
+1214: // /**
+1215: //  * 调试环境检测。
+1216: //  * @returns {boolean} true 表示当前为调试/开发环境
+1217: //  */
+1218: // export function isDebugEnvironment() {
+1219: //   if (Object.keys(console).length > 9) return true;
+1220: //   const start = Date.now();
+1221: //   debugger;
+1222: //   if (Date.now() - start > 100) return true;
+1223: //   if (typeof tt !== 'undefined' && tt.getSystemInfoSync) {
+1224: //     // 抖音小游戏可通过系统信息判断环境
+1225: //   }
+1226: //   return false;
+1227: // }
+1228: 
+1229: // ===== FILE: src/scenes/homeScene.js =====
+1230: /**
+1231:  * 首页 — 章节卡片
+1232:  */
+1233: 
+1234: import { baseEdge, sw, sh, safeTop, safeBot, clamp, guard, C, roundRect, drawBgPaws } from '../config/theme';
+1235: import { isBgmOn, toggleBgm, claimDailyTask, isDailyTaskDone, claimOnceTask, isOnceTaskDone, addToDesktop, subscribeMessage, openSidebar, hasSidebarLaunch, getProgress, showRewardVideoAd, isChapterUnlocked, unlockChapter } from '../core/platformAPI';
+1236: import { getLevelList } from '../core/levelManager';
+1237: import { WORLDS } from '../config/worlds';
+1238: 
+1239: var WORLD_EMOJIS = ['🌸', '☀️', '🍂', '❄️'];
+1240: 
+1241: export default class HomeScene {
+1242:   constructor() {
+1243:     this.progress = null;
+1244:     this.initDone = false;
+1245:     this.cards = [];
+1246:     this._cardImgs = {};
+1247: 
+1248:     // 每日福利菜单
+1249:     this._menuShown = false;
+1250:     this._menuBtnBounds = null;
+
+===== 第 26 页 / 共 60 页 =====
+1251:     this._menuAnim = 0;
+1252:     this._menuDone = {};
+1253:     this._pageIdx = 0;
+1254:     this._pages = 1;
+1255:     this._touchStartX = -1;
+1256:     this._soundBtnBounds = null;
+1257:     this._menuCloseBounds = null;
+1258:     this._menuItemBounds = [];
+1259:     this._unlockingChapter = false;
+1260:     this._chapterUnlockCard = null;
+1261:     this._chapterUnlockButton = null;
+1262:     this._chapterUnlockClose = null;
+1263:     this._onTouch = this._onTouch.bind(this);
+1264:   }
+1265: 
+1266:   async init() {
+1267:     var levels = getLevelList();
+1268:     this.progress = getProgress();
+1269: 
+1270:     // 菜单任务状态：桌面/订阅为一次性，侧边栏为每日
+1271:     this._menuDone = {
+1272:       desktop: isOnceTaskDone('desktop'),
+1273:       subscribe: isOnceTaskDone('subscribe'),
+1274:       sidebar: isDailyTaskDone('sidebar'),
+1275:     };
+1276: 
+1277:     this._buildCards(levels);
+1278:     this.initDone = true;
+1279:     tt.onTouchStart(this._onTouch);
+1280:     this._onSwipeEnd = this._onSwipeEnd.bind(this);
+1281:     tt.onTouchEnd(this._onSwipeEnd);
+1282:     console.log('[homeScene] init done, worlds:', WORLDS.length);
+1283:   }
+1284: 
+1285:   _buildCards(levels) {
+1286:     var cards = [];
+1287:     for (var w = 0; w < WORLDS.length; w++) {
+1288:       var startIdx = w * 12;
+1289:       var worldLevels = levels.slice(startIdx, startIdx + 12);
+1290:       if (worldLevels.length === 0) break;
+1291: 
+1292:       // 计算进度
+1293:       var total = worldLevels.length;
+1294:       var completed = 0, starSum = 0, starCount = 0;
+1295:       for (var i = 0; i < worldLevels.length; i++) {
+1296:         var lid = worldLevels[i].id;
+1297:         var levelNum = startIdx + i + 1;
+1298:         var stars = (this.progress.stars || {})[lid] || 0;
+1299:         if (stars > 0) { completed++; starSum += stars; starCount++; }
+1300:       }
+
+===== 第 27 页 / 共 60 页 =====
+1301:       var avgStar = starCount > 0 ? Math.round(starSum / starCount) : 0;
+1302: 
+1303:       // 锁状态：只看前一章是否已解锁，不看星级和通关方式
+1304:       var chapterId = WORLDS[w].id;
+1305:       var prevChapterId = w > 0 && WORLDS[w - 1] ? WORLDS[w - 1].id : null;
+1306:       var unlocked = isChapterUnlocked(chapterId, this.progress);
+1307:       var canAdUnlock = !unlocked && prevChapterId && isChapterUnlocked(prevChapterId, this.progress);
+1308: 
+1309:       var finished = completed >= total;
+1310: 
+1311:       // 下一关编号（用于显示封面图）
+1312:       var nextLevelNum = completed + 1;  // 章节内关号
+1313:       var nextLevelId = WORLDS[w].id + '/level-' + nextLevelNum;
+1314: 
+1315:       cards.push({
+1316:         worldIdx: w,
+1317:         startIdx: startIdx,
+1318:         levels: worldLevels,
+1319:         total: total,
+1320:         completed: completed,
+1321:         avgStar: avgStar,
+1322:         unlocked: unlocked,
+1323:         canAdUnlock: canAdUnlock,
+1324:         finished: finished,
+1325:         nextLevelId: nextLevelId,
+1326:         nextLevelNum: nextLevelNum,
+1327:       });
+1328: 
+1329:       // 预加载封面图
+1330:       this._loadCardImage(nextLevelId);
+1331:     }
+1332:     this.cards = cards;
+1333:   }
+1334: 
+1335:   _loadCardImage(levelId) {
+1336:     var src = 'assets/images/levels/' + levelId + '/original.jpg';
+1337:     try {
+1338:       var img = tt.createImage();
+1339:       var self = this;
+1340:       img.onload = function() { self._cardImgs[levelId] = img; };
+1341:       img.onerror = function() {};
+1342:       img.src = src;
+1343:     } catch (e) {}
+1344:   }
+1345: 
+1346:   update() {}
+1347: 
+1348:   render(ctx) {
+1349:     var B = baseEdge(), W = sw(), H = sh();
+1350: 
+
+===== 第 28 页 / 共 60 页 =====
+1351:     // 背景
+1352:     ctx.fillStyle = '#FFF8F0';
+1353:     ctx.fillRect(0, 0, W, H);
+1354:     drawBgPaws(ctx, W, H);
+1355: 
+1356:     // 标题
+1357:     var st = safeTop();
+1358:     var titleSize = clamp(Math.round(B * 0.07), 22, 36);
+1359:     var titleY = st + H * 0.06;
+1360:     ctx.fillStyle = C.text;
+1361:     ctx.font = 'bold ' + titleSize + 'px "PingFang SC","Microsoft YaHei",sans-serif';
+1362:     ctx.textAlign = 'center';
+1363:     ctx.textBaseline = 'middle';
+1364:     ctx.fillText('好眼力 找不同', W / 2, titleY);
+1365: 
+1366:     if (!this.initDone) return;
+1367: 
+1368:     var grid = this._getCardGridLayout(W, H, titleY, titleSize);
+1369: 
+1370:     for (var i = grid.startIndex; i < grid.endIndex; i++) {
+1371:       var card = this.cards[i];
+1372:       var col = i % grid.columns;
+1373:       var row = Math.floor((i - grid.startIndex) / grid.columns);
+1374:       var cardX = grid.gapX + col * (grid.cardW + grid.gapX);
+1375:       var cardY = grid.cardStartY + row * (grid.cardH + grid.gapY);
+1376: 
+1377:       // 章节标题（卡片上方居中）
+1378:       var worldName = WORLDS[card.worldIdx] ? WORLDS[card.worldIdx].name : '';
+1379:       var emoji = WORLD_EMOJIS[card.worldIdx] || '📦';
+1380:       ctx.fillStyle = '#5D4037'; ctx.font = 'bold 16px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+1381:       ctx.fillText(emoji + ' ' + worldName, cardX + grid.cardW / 2, cardY - 6);
+1382: 
+1383:       // 卡片阴影
+1384:       ctx.fillStyle = 'rgba(0,0,0,0.06)';
+1385:       roundRect(ctx, cardX + 2, cardY + 2, grid.cardW, grid.cardH, 12);
+1386:       ctx.fill();
+1387: 
+1388:       // 卡片原图（铺满整张卡）
+1389:       ctx.save();
+1390:       ctx.beginPath(); roundRect(ctx, cardX, cardY, grid.cardW, grid.cardH, 12); ctx.closePath(); ctx.clip();
+1391:       var img = this._cardImgs[card.nextLevelId];
+1392:       if (img) {
+1393:         var imageRatio = img.width / img.height;
+1394:         var drawW = grid.cardW;
+1395:         var drawH = grid.cardW / imageRatio;
+1396:         if (drawH < grid.cardH) {
+1397:           drawH = grid.cardH;
+1398:           drawW = grid.cardH * imageRatio;
+1399:         }
+1400:         ctx.drawImage(img, cardX + (grid.cardW - drawW) / 2, cardY + (grid.cardH - drawH) / 2, drawW, drawH);
+
+===== 第 29 页 / 共 60 页 =====
+1401:       } else {
+1402:         ctx.fillStyle = '#E8E0D6'; ctx.fillRect(cardX, cardY, grid.cardW, grid.cardH);
+1403:       }
+1404: 
+1405:       // 状态叠加
+1406:       if (!card.unlocked) {
+1407:         ctx.fillStyle = 'rgba(200,200,200,0.6)'; ctx.fillRect(cardX, cardY, grid.cardW, grid.cardH);
+1408:         ctx.restore();
+1409:         // 锁图标
+1410:         ctx.fillStyle = '#FFF'; ctx.font = '26px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+1411:         ctx.fillText('🔒', cardX + grid.cardW / 2, cardY + grid.cardH / 2 - 10);
+1412:         // 进度（锁定也显示）
+1413:         ctx.fillStyle = '#FFF'; ctx.font = '24px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+1414:         ctx.fillText(card.completed + ' / ' + card.total, cardX + grid.cardW / 2, cardY + grid.cardH - 8);
+1415:         continue;
+1416:       } else if (card.finished) {
+1417:         ctx.fillStyle = 'rgba(253,203,110,0.25)'; ctx.fillRect(cardX, cardY, grid.cardW, grid.cardH);
+1418:         ctx.restore();
+1419:         ctx.strokeStyle = '#E0A800'; ctx.lineWidth = 3;
+1420:         roundRect(ctx, cardX + 1.5, cardY + 1.5, grid.cardW - 3, grid.cardH - 3, 12); ctx.stroke();
+1421:       } else {
+1422:         ctx.fillStyle = 'rgba(255,255,255,0.2)'; ctx.fillRect(cardX, cardY, grid.cardW, grid.cardH);
+1423:         ctx.restore();
+1424:       }
+1425: 
+1426:       // 进度（图片底部居中）
+1427:       ctx.fillStyle = '#FFF'; ctx.font = '24px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+1428:       ctx.fillText(card.completed + ' / ' + card.total, cardX + grid.cardW / 2, cardY + grid.cardH - 8);
+1429:     }
+1430: 
+1431:     // 分页圆点
+1432:     var dotY = grid.cardStartY + (grid.endIndex - grid.startIndex) * (grid.cardH + grid.gapY) - grid.gapY + 15;
+1433:     var dotR = 4, dotGap = 10;
+1434:     var dotStartX = W / 2 - (this._pages * (dotR * 2 + dotGap) - dotGap) / 2 + dotR;
+1435:     for (var di = 0; di < this._pages; di++) {
+1436:       ctx.fillStyle = di === this._pageIdx ? '#C49A6C' : 'rgba(196,154,108,0.3)';
+1437:       ctx.beginPath(); ctx.arc(dotStartX + di * (dotR * 2 + dotGap), dotY, dotR, 0, Math.PI * 2); ctx.fill();
+1438:     }
+1439: 
+1440:     // 音效开关 + 每日福利菜单
+1441:     this._renderSoundBtn(ctx, W, B);
+1442:     this._renderMenuBtn(ctx, W, B);
+1443:     this._renderMenuPopup(ctx, W, B);
+1444:     this._renderChapterUnlockPopup(ctx, W, B);
+1445:   }
+1446: 
+1447:   _getCardGridLayout(screenWidth, screenHeight, titleY, titleSize) {
+1448:     var columns = 2;
+1449:     var gapX = 12;
+1450:     var gapY = 50;
+
+===== 第 30 页 / 共 60 页 =====
+1451:     var rowsPerPage = 3;
+1452:     var perPage = columns * rowsPerPage;
+1453:     var cardW = Math.floor((screenWidth - gapX * (columns + 1)) / columns);
+1454:     var cardH = Math.round(cardW * 0.85);
+1455:     var titleBottomY = titleY + titleSize / 2;
+1456:     var totalGridH = rowsPerPage * cardH + (rowsPerPage - 1) * gapY;
+1457:     var availableGridH = screenHeight - titleBottomY - 20;
+1458:     var cardStartY = titleBottomY + 10 + Math.max(0, (availableGridH - 10 - totalGridH) / 2);
+1459: 
+1460:     this._pages = Math.max(1, Math.ceil(this.cards.length / perPage));
+1461:     if (this._pageIdx >= this._pages) this._pageIdx = 0;
+1462: 
+1463:     var startIndex = this._pageIdx * perPage;
+1464:     return {
+1465:       columns: columns,
+1466:       gapX: gapX,
+1467:       gapY: gapY,
+1468:       cardW: cardW,
+1469:       cardH: cardH,
+1470:       cardStartY: cardStartY,
+1471:       perPage: perPage,
+1472:       startIndex: startIndex,
+1473:       endIndex: Math.min(startIndex + perPage, this.cards.length),
+1474:     };
+1475:   }
+1476: 
+1477:   _renderSoundBtn(ctx, W, B) {
+1478:     var buttonRadius = Math.round(B * 0.044);
+1479:     var giftCenterX = W - buttonRadius - 12;
+1480:     var soundCenterX = giftCenterX - 2 * buttonRadius - 20;
+1481:     var soundCenterY = safeTop() + clamp(Math.round(B * 0.12), 60, 100);
+1482:     this._soundBtnBounds = { cx: soundCenterX, cy: soundCenterY, r: buttonRadius };
+1483:     ctx.fillStyle = 'rgba(255,255,255,0.85)';
+1484:     ctx.beginPath(); ctx.arc(soundCenterX, soundCenterY, buttonRadius, 0, Math.PI * 2); ctx.fill();
+1485:     ctx.fillStyle = '#5D4037';
+1486:     ctx.font = (buttonRadius * 0.9) + 'px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+1487:     ctx.fillText(isBgmOn() ? '🔊' : '🔇', soundCenterX, soundCenterY + 1);
+1488:   }
+1489: 
+1490:   _renderMenuBtn(ctx, W, B) {
+1491:     this._menuAnim += 0.03;
+1492:     var pulse = 1 + Math.sin(this._menuAnim * 3) * 0.12;
+1493:     var r = Math.round(B * 0.044);
+1494:     var bx = W - r - 12;
+1495:     var by = safeTop() + clamp(Math.round(B * 0.12), 60, 100);
+1496:     this._menuBtnBounds = { cx: bx, cy: by, r: r };
+1497:     ctx.save();
+1498:     ctx.translate(bx, by); ctx.scale(pulse, pulse); ctx.translate(-bx, -by);
+1499:     var grad = ctx.createRadialGradient(bx - r*0.3, by - r*0.3, 0, bx, by, r);
+1500:     grad.addColorStop(0, '#FF6B6B'); grad.addColorStop(1, '#E05555');
+
+===== 后 30 页起始 =====
+===== 第 31 页 / 共 60 页 =====
+2182: 
+2183:   // ★ 将百分比坐标（0-10000）反归一化为实际图片像素坐标
+2184:   _denormalizeDiffs() {
+2185:     if (!this.differences) return;
+2186:     var imageWidth = this._imgW;
+2187:     var imageHeight = this._imgH;
+2188:     var coordScale = 10000;
+2189:     var normalizedDiffs = [];
+2190:     for (var diffIndex = 0; diffIndex < this.differences.length; diffIndex++) {
+2191:       var sourceDiff = this.differences[diffIndex];
+2192:       var normalizedDiff = { id: sourceDiff.id, type: sourceDiff.type };
+2193:       if (sourceDiff.type === 'circle' && sourceDiff.center) {
+2194:         normalizedDiff.center = {
+2195:           x: sourceDiff.center.x / coordScale * imageWidth,
+2196:           y: sourceDiff.center.y / coordScale * imageHeight,
+2197:         };
+2198:         normalizedDiff.radius = sourceDiff.radius / coordScale * Math.min(imageWidth, imageHeight);
+2199:       } else if (sourceDiff.type === 'polygon' && sourceDiff.vertices) {
+2200:         normalizedDiff.vertices = [];
+2201:         for (var vertexIndex = 0; vertexIndex < sourceDiff.vertices.length; vertexIndex++) {
+2202:           normalizedDiff.vertices.push({
+2203:             x: sourceDiff.vertices[vertexIndex].x / coordScale * imageWidth,
+2204:             y: sourceDiff.vertices[vertexIndex].y / coordScale * imageHeight,
+2205:           });
+2206:         }
+2207:       }
+2208:       normalizedDiffs.push(normalizedDiff);
+2209:     }
+2210:     this.differences = normalizedDiffs;
+2211:     this._diffsNormalized = true;
+2212:   }
+2213: 
+2214:   _denormalizeIfReady() {
+2215:     if (!this._diffsNormalized && this.differences && this._imgW && this._imgH) {
+2216:       this._denormalizeDiffs();
+2217:     }
+2218:   }
+2219: 
+2220:   update() {
+2221:     if (!this._ready || this.isEnded) return;
+2222:     var now = Date.now();
+2223:     var deltaSeconds = (now - this._lastFrame) / 1000;
+2224:     this._lastFrame = now;
+2225:     if (!this._timerFrozen) {
+2226:       this.timeLeft = Math.max(0, this.totalTime - (now - this._startTime) / 1000);
+2227:       if (this.timeLeft <= 0) { this._endGame(false); return; }
+2228:     }
+2229:     this._updateHitHearts(deltaSeconds);
+2230:     this._updateMissHearts(deltaSeconds);
+2231:     if (this._comboAnim >= 0) {
+
+===== 第 32 页 / 共 60 页 =====
+2232:       this._comboAnim += deltaSeconds * 1000;
+2233:       if (this._comboAnim > 200) this._comboAnim = -1;
+2234:     }
+2235:     if (this.hintHighlightId >= 0 && now >= this.hintHighlightEnd) this.hintHighlightId = -1;
+2236:     if (this.timeLeft <= 10 && this.timeLeft > 0 && this._flashStart < 0) this._flashStart = now;
+2237:     if (this.timeLeft > 10) this._flashStart = -1;
+2238:     if (this._victoryCountdown > 0) {
+2239:       this._victoryCountdown -= deltaSeconds * 1000;
+2240:       for (var particleIndex = this._particles.length - 1; particleIndex >= 0; particleIndex--) {
+2241:         var particle = this._particles[particleIndex];
+2242:         particle.x += particle.vx;
+2243:         particle.vy += 0.08;
+2244:         particle.y += particle.vy;
+2245:         particle.rot += particle.vr;
+2246:         if (particle.y > sh() + 40) this._particles.splice(particleIndex, 1);
+2247:       }
+2248:       if (this._victoryCountdown <= 0) this._endGame(true);
+2249:     }
+2250:   }
+2251: 
+2252:   _updateHitHearts(deltaSeconds) {
+2253:     for (var heartIndex = this.hitHearts.length - 1; heartIndex >= 0; heartIndex--) {
+2254:       var heart = this.hitHearts[heartIndex];
+2255:       heart.age += deltaSeconds * 1000;
+2256:       heart.scale = Math.min(1, heart.age / 400);
+2257:     }
+2258:   }
+2259: 
+2260:   _updateMissHearts(deltaSeconds) {
+2261:     for (var heartIndex = this.missHearts.length - 1; heartIndex >= 0; heartIndex--) {
+2262:       var heart = this.missHearts[heartIndex];
+2263:       heart.age += deltaSeconds * 1000;
+2264:       if (heart.phase === 'full' && heart.age >= 100) {
+2265:         heart.phase = 'split';
+2266:         heart.age = 0;
+2267:       }
+2268:       if (heart.phase === 'split') {
+2269:         heart.splitX += 80 * deltaSeconds;
+2270:         heart.alpha = Math.max(0, 1 - heart.age / 200);
+2271:         if (heart.age >= 200) this.missHearts.splice(heartIndex, 1);
+2272:       }
+2273:     }
+2274:   }
+2275: 
+2276:   render(ctx) {
+2277:     var W = sw(), H = sh();
+2278:     var bg = ctx.createRadialGradient(W * 0.4, H * 0.15, 0, W / 2, H / 2, Math.max(W, H));
+2279:     bg.addColorStop(0, '#FFF8F0'); bg.addColorStop(0.7, '#FDE8D4'); bg.addColorStop(1, '#F5DCC3');
+2280:     ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+2281:     drawBgPaws(ctx, W, H);
+
+===== 第 33 页 / 共 60 页 =====
+2282: 
+2283:     if (!this._ready) { this._drawPawLoading(ctx, W, H); return; }
+2284: 
+2285:     this._renderImages(ctx);
+2286:     try { this._renderMarkers(ctx); } catch(e) {}
+2287:     this._renderHearts(ctx);
+2288:     this._renderHeartProgress(ctx);
+2289:     this._renderComboHud(ctx);
+2290:     if (this._victoryCountdown > 0) {
+2291:       var p = Math.max(0, 1 - this._victoryCountdown / 2000);  // 0→1
+2292:       // 撒花
+2293:       for (var pi = 0; pi < this._particles.length; pi++) {
+2294:         var pt = this._particles[pi];
+2295:         ctx.save(); ctx.translate(pt.x, pt.y); ctx.rotate(pt.rot);
+2296:         ctx.font = pt.sz + 'px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+2297:         ctx.fillText(pt.emoji, 0, 0);
+2298:         ctx.restore();
+2299:       }
+2300:       ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, 0, W, H);
+2301:       // 从计时位置飞到画面中心
+2302:       var L2 = this.layout;
+2303:       var barX2 = (sw() - L2.barW) / 2;
+2304:       var fromX = barX2 + L2.barW / 2, fromY = L2.barTop + L2.barH / 2;
+2305:       var toY = H / 2;
+2306:       var ease = 1 - Math.pow(1 - p, 2);  // easeOutQuad
+2307:       var cx2 = fromX + (W / 2 - fromX) * ease;
+2308:       var cy2 = fromY + (toY - fromY) * ease;
+2309:       var fontFace = "'PingFang SC','Microsoft YaHei',sans-serif";
+2310:       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+2311:       ctx.globalAlpha = Math.min(1, p * 3);
+2312:       ctx.shadowColor = 'rgba(0,0,0,0.3)'; ctx.shadowBlur = 8;
+2313:       // 第一行：时间（先显示）
+2314:       var used = Math.floor(this.totalTime - this.timeLeft);
+2315:       ctx.globalAlpha = Math.min(1, p * 3) * 0.85;
+2316:       var sz1 = Math.round(18 + 42 * ease);
+2317:       ctx.font = 'bold ' + sz1 + 'px ' + fontFace;
+2318:       ctx.strokeStyle = '#FFF'; ctx.lineWidth = 4;
+2319:       ctx.strokeText(used + 's', cx2, cy2 - 45);
+2320:       ctx.fillStyle = '#FF3333'; ctx.fillText(used + 's', cx2, cy2 - 45);
+2321:       // 第二行：🎉 好眼力！🎉
+2322:       var sz2 = Math.round(14 + 36 * ease);
+2323:       ctx.font = 'bold ' + sz2 + 'px ' + fontFace;
+2324:       ctx.strokeStyle = '#FFF'; ctx.lineWidth = 4; ctx.lineJoin = 'round';
+2325:       ctx.strokeText('🎉 好眼力！🎉', cx2, cy2 + 35);
+2326:       ctx.fillStyle = '#FF3333'; ctx.fillText('🎉 好眼力！🎉', cx2, cy2 + 35);
+2327:       ctx.shadowBlur = 0;
+2328:       ctx.globalAlpha = 1;
+2329:     }
+2330:     this._renderInfoBar(ctx);
+2331:     if (this.isEnded) this._renderEnd(ctx);
+
+===== 第 34 页 / 共 60 页 =====
+2332:   }
+2333: 
+2334:   destroy() {
+2335:     tt.offTouchStart(this._onTouch);
+2336:     if (this.levelData) unloadLevel(this.levelData.id);
+2337:   }
+2338: 
+2339:   _loadImages() {
+2340:     var origRel = this.levelData.images && this.levelData.images.original;
+2341:     var altRel = this.levelData.images && this.levelData.images.altered;
+2342:     if (!origRel || !altRel) {
+2343:       console.error('[gameScene] level image config missing:', this.levelId);
+2344:       return;
+2345:     }
+2346:     var P = 'assets/images/levels/', hasFailed = false, self = this;
+2347:     var origSrc = origRel.indexOf('assets/') === 0 ? origRel : P + origRel;
+2348:     var altSrc = altRel.indexOf('assets/') === 0 ? altRel : P + altRel;
+2349:     function fail(src) {
+2350:       if (hasFailed) return;
+2351:       hasFailed = true;
+2352:       console.error('[gameScene] image load failed:', src);
+2353:     }
+2354:     function updateCoord() { if (self._imgW && self._imgH) { self._computeLayout(); self._denormalizeIfReady(); } }
+2355:     try {
+2356:       var originalImage = tt.createImage();
+2357:       originalImage.onload = function() {
+2358:         if (hasFailed) return;
+2359:         self.imgOriginal = originalImage;
+2360:         self._imgW = originalImage.width;
+2361:         self._imgH = originalImage.height;
+2362:         updateCoord();
+2363:       };
+2364:       originalImage.onerror = function() { fail(origSrc); };
+2365:       originalImage.src = origSrc;
+2366:     } catch(e) {
+2367:       fail(origSrc);
+2368:     }
+2369: 
+2370:     try {
+2371:       var alteredImage = tt.createImage();
+2372:       alteredImage.onload = function() {
+2373:         if (hasFailed) return;
+2374:         self.imgAltered = alteredImage;
+2375:         if (!self._imgW) {
+2376:           self._imgW = alteredImage.width;
+2377:           self._imgH = alteredImage.height;
+2378:           updateCoord();
+2379:         }
+2380:       };
+2381:       alteredImage.onerror = function() { fail(altSrc); };
+
+===== 第 35 页 / 共 60 页 =====
+2382:       alteredImage.src = altSrc;
+2383:     } catch(e) {
+2384:       fail(altSrc);
+2385:     }
+2386: 
+2387:     setTimeout(function() {
+2388:       if (!hasFailed && (!self.imgOriginal || !self.imgAltered)) {
+2389:         fail(self.imgOriginal ? altSrc : origSrc);
+2390:       }
+2391:     }, 1000);
+2392:   }
+2393: 
+2394:   _computeLayout() {
+2395:     var W = sw(), H = sh(), safe = sysInfo.safeArea || {};
+2396:     var safeTop = safe.top || 0, safeBot = safe.bottom || H;
+2397:     var barH = 44;
+2398:     var framePad = 6;
+2399:     var imgW = W - framePad * 2;
+2400:     var imgX = framePad;
+2401:     var imgBot = safeBot;
+2402:     var useW = this._imgW || IMG_W;
+2403:     var useH = this._imgH || IMG_H;
+2404:     var scale = imgW / useW;
+2405:     var dw = imgW, dh = useH * scale, ox = imgX;
+2406:     var imgGap = 0;
+2407:     var totalH = dh * 2 + imgGap;
+2408:     var availH = imgBot - safeTop - barH - 20;
+2409:     if (availH < totalH) { availH = totalH; }
+2410:     var padTop = (availH - totalH) / 2;
+2411:     var topY = safeTop + barH + 20 + padTop - 30;
+2412:     var botY = topY + dh + imgGap;
+2413:     var barTop = topY - barH - 20;
+2414:     this.layout = { displayW: dw, displayH: dh, scale: scale, imgAreaX: imgX, imgAreaW: imgW, top: { ox: ox, oy: topY }, bottom: { ox: ox, oy: botY }, barTop: barTop, barW: imgW, barH: barH };
+2415:     this._coordScale = useW / dw;
+2416:     console.log('[layout] screen=' + W + 'x' + H + ' img=' + useW + 'x' + useH + ' display=' + dw + 'x' + dh + ' coordScale=' + this._coordScale + ' barTop=' + barTop + ' topY=' + topY);
+2417:   }
+2418: 
+2419:   _renderImages(ctx) {
+2420:     if (!this.layout) return;
+2421:     var L = this.layout, cardPad = 6, shadowOff = 3;
+2422:     function drawFrame(c, ox, oy, dw, dh) {
+2423:       c.fillStyle = 'rgba(0,0,0,0.08)'; c.fillRect(ox + shadowOff, oy + shadowOff, dw, dh);
+2424:       c.fillStyle = '#FAF5F0'; c.fillRect(ox - cardPad, oy - cardPad, dw + cardPad*2, dh + cardPad*2);
+2425:       c.strokeStyle = '#C49A6C'; c.lineWidth = 2; c.strokeRect(ox - cardPad, oy - cardPad, dw + cardPad*2, dh + cardPad*2);
+2426:       c.strokeStyle = 'rgba(196,154,108,0.3)'; c.lineWidth = 1; c.strokeRect(ox - cardPad + 4, oy - cardPad + 4, dw + cardPad*2 - 8, dh + cardPad*2 - 8);
+2427:     }
+2428:     drawFrame(ctx, L.top.ox, L.top.oy, L.displayW, L.displayH);
+2429:     if (this.imgOriginal) ctx.drawImage(this.imgOriginal, L.top.ox, L.top.oy, L.displayW, L.displayH);
+2430:     else { ctx.fillStyle = '#252830'; ctx.fillRect(L.top.ox, L.top.oy, L.displayW, L.displayH); }
+2431:     drawFrame(ctx, L.bottom.ox, L.bottom.oy, L.displayW, L.displayH);
+
+===== 第 36 页 / 共 60 页 =====
+2432:     if (this.imgAltered) ctx.drawImage(this.imgAltered, L.bottom.ox, L.bottom.oy, L.displayW, L.displayH);
+2433:     else { ctx.fillStyle = '#252830'; ctx.fillRect(L.bottom.ox, L.bottom.oy, L.displayW, L.displayH); }
+2434:   }
+2435: 
+2436:   _renderMarkers(ctx) {
+2437:     if (!this.layout || !this.differences) return;
+2438:     var L = this.layout, sc = L.displayW / this._imgW;
+2439:     if (this.hintHighlightId >= 0) {
+2440:       var hd = null;
+2441:       for (var j = 0; j < this.differences.length; j++) { if (this.differences[j].id === this.hintHighlightId) { hd = this.differences[j]; break; } }
+2442:       if (hd && !this.foundSet.has(this.hintHighlightId)) {
+2443:         var pulse = 0.5 + 0.5 * Math.sin(Date.now() / 150);
+2444:         ctx.strokeStyle = 'rgba(253,203,110,' + (0.4 + pulse * 0.6) + ')'; ctx.lineWidth = 4;
+2445:         if (hd.type === 'circle' && hd.center) {
+2446:           var hintRadius = hd.radius * sc + 10;
+2447:           ctx.beginPath(); ctx.arc(L.top.ox + hd.center.x * sc, L.top.oy + hd.center.y * sc, hintRadius, 0, Math.PI * 2); ctx.stroke();
+2448:           ctx.beginPath(); ctx.arc(L.bottom.ox + hd.center.x * sc, L.bottom.oy + hd.center.y * sc, hintRadius, 0, Math.PI * 2); ctx.stroke();
+2449:         } else if (hd.type === 'polygon' && hd.vertices) {
+2450:           function drawPoly(vs, ox, oy) { ctx.beginPath(); ctx.moveTo(ox + vs[0].x * sc, oy + vs[0].y * sc); for (var vi2 = 1; vi2 < vs.length; vi2++) ctx.lineTo(ox + vs[vi2].x * sc, oy + vs[vi2].y * sc); ctx.closePath(); ctx.stroke(); }
+2451:           drawPoly(hd.vertices, L.top.ox, L.top.oy);
+2452:           drawPoly(hd.vertices, L.bottom.ox, L.bottom.oy);
+2453:         }
+2454:       }
+2455:     }
+2456:   }
+2457: 
+2458:   _heartBezier(ctx) { ctx.moveTo(0,6); ctx.bezierCurveTo(-6,-2,-20,-10,-12,-20); ctx.bezierCurveTo(-4,-30,0,-22,0,-14); ctx.bezierCurveTo(0,-22,4,-30,12,-20); ctx.bezierCurveTo(20,-10,6,-2,0,6); ctx.closePath(); }
+2459: 
+2460:   _drawOutlineHeart(ctx, x, y, size, alpha) {
+2461:     ctx.save(); ctx.globalAlpha = (alpha != null ? alpha : 1); ctx.shadowColor = 'rgba(255,51,51,0.5)'; ctx.shadowBlur = 6;
+2462:     ctx.strokeStyle = '#FF3333'; ctx.lineWidth = 2; ctx.translate(x, y); ctx.scale(size / 20, size / 20);
+2463:     ctx.beginPath(); this._heartBezier(ctx); ctx.stroke(); ctx.shadowBlur = 0; ctx.restore();
+2464:   }
+2465:   _drawFilledHeart(ctx, x, y, size, alpha) {
+2466:     ctx.save(); ctx.globalAlpha = (alpha != null ? alpha : 1); ctx.shadowColor = 'rgba(255,51,51,0.3)'; ctx.shadowBlur = 4;
+2467:     ctx.fillStyle = '#FF3333'; ctx.translate(x, y); ctx.scale(size / 20, size / 20);
+2468:     ctx.beginPath(); this._heartBezier(ctx); ctx.fill(); ctx.shadowBlur = 0; ctx.restore();
+2469:   }
+2470: 
+2471:   _renderHearts(ctx) {
+2472:     for (var i = 0; i < this.hitHearts.length; i++) { var h = this.hitHearts[i]; this._drawOutlineHeart(ctx, h.sx, h.sy, 28 * h.scale, 1); }
+2473:     for (var j = 0; j < this.missHearts.length; j++) { var m = this.missHearts[j]; if (m.phase === 'full') { this._drawFilledHeart(ctx, m.sx, m.sy, 28, 1); } else { ctx.save(); ctx.beginPath(); ctx.rect(m.sx - 18 - m.splitX, m.sy - 28, 26, 38); ctx.clip(); this._drawFilledHeart(ctx, m.sx - m.splitX, m.sy, 28, m.alpha); ctx.restore(); ctx.save(); ctx.beginPath(); ctx.rect(m.sx + m.splitX, m.sy - 28, 26, 38); ctx.clip(); this._drawFilledHeart(ctx, m.sx + m.splitX, m.sy, 28, m.alpha); ctx.restore(); } }
+2474:   }
+2475: 
+2476:   _drawPawLoading(ctx, W, H) {
+2477:     var cx = W / 2, cy = H / 2, t = Date.now() / 400, paws = 4;
+2478:     for (var i = 0; i < paws; i++) { var phase = (t + i * 0.7) % paws; var alpha = phase < 1 ? phase : (phase < 1.5 ? 1 : Math.max(0, 2.5 - phase)); var y = cy + (phase - 1.2) * 60, x = cx - 50 + i * 33; ctx.save(); ctx.globalAlpha = Math.max(0, alpha); var sz = 16; ctx.fillStyle = '#C49A6C'; ctx.translate(x, y); ctx.beginPath(); ctx.arc(0, sz*0.25, sz*0.25, 0, Math.PI*2); ctx.fill(); ctx.beginPath(); ctx.arc(-sz*0.35, -sz*0.3, sz*0.12, 0, Math.PI*2); ctx.fill(); ctx.beginPath(); ctx.arc(-sz*0.12, -sz*0.38, sz*0.1, 0, Math.PI*2); ctx.fill(); ctx.beginPath(); ctx.arc(sz*0.12, -sz*0.38, sz*0.1, 0, Math.PI*2); ctx.fill(); ctx.beginPath(); ctx.arc(sz*0.35, -sz*0.3, sz*0.12, 0, Math.PI*2); ctx.fill(); ctx.restore(); }
+2479:     ctx.fillStyle = '#C49A6C'; ctx.font = '14px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('宠物来了...', cx, cy + 40);
+2480:   }
+2481: 
+
+===== 第 37 页 / 共 60 页 =====
+2482:   // ---- 心形进度条 ----
+2483: 
+2484:   _renderHeartProgress(ctx) {
+2485:     if (!this.layout || !this.levelData) return;
+2486:     var total = this.levelData.totalDifferences;
+2487:     var found = this.foundSet.size;
+2488:     var bx = sw() / 2, by = this.layout.bottom.oy + this.layout.displayH + 30;
+2489:     var gap = 10, size = 40;
+2490:     var totalW = total * (size + gap) - gap;
+2491:     var startX = bx - totalW / 2 + size / 2;
+2492:     ctx.fillStyle = '#E8735A';
+2493:     ctx.font = size + 'px Arial';
+2494:     ctx.textAlign = 'center';
+2495:     ctx.textBaseline = 'middle';
+2496:     for (var i = 0; i < total; i++) {
+2497:       ctx.fillText(i < found ? '❤' : '♡', startX + i * (size + gap), by);
+2498:     }
+2499:   }
+2500: 
+2501:   // ---- 信息栏（单行悬浮条） ----
+2502: 
+2503:   _renderInfoBar(ctx) {
+2504:     if (!this.layout) return;
+2505:     var L = this.layout, B = baseEdge();
+2506:     var barW = sw() * 0.94, barX = (sw() - barW) / 2;
+2507:     var barTop = L.barTop, barH = L.barH, barR = barH / 2, cy = barTop + barH / 2;
+2508: 
+2509:     ctx.fillStyle = 'rgba(255,240,230,0.85)';
+2510:     ctx.beginPath(); ctx.moveTo(barX + barR, barTop); ctx.lineTo(barX + barW - barR, barTop);
+2511:     ctx.arcTo(barX + barW, barTop, barX + barW, barTop + barR, barR);
+2512:     ctx.arcTo(barX + barW, barTop + barH, barX + barW - barR, barTop + barH, barR);
+2513:     ctx.lineTo(barX + barR, barTop + barH);
+2514:     ctx.arcTo(barX, barTop + barH, barX, barTop + barH - barR, barR);
+2515:     ctx.arcTo(barX, barTop, barX + barR, barTop, barR); ctx.closePath(); ctx.fill();
+2516: 
+2517:     ctx.shadowColor = 'rgba(0,0,0,0.05)'; ctx.shadowBlur = 6; ctx.shadowOffsetY = 2;
+2518:     ctx.strokeStyle = 'rgba(200,160,120,0.15)'; ctx.lineWidth = 1; ctx.stroke();
+2519:     ctx.shadowColor = 'transparent'; ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+2520: 
+2521:     var fsData = clamp(Math.round(B * 0.038), 16, 22);
+2522: 
+2523:     // ↩ 返回（1/4）
+2524:     var backX = barX + barW / 8 - 8;
+2525:     ctx.strokeStyle = '#A0887A'; ctx.lineWidth = 2; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+2526:     ctx.beginPath(); ctx.moveTo(backX + 16, cy); ctx.lineTo(backX, cy); ctx.stroke();
+2527:     ctx.beginPath(); ctx.moveTo(backX + 6, cy - 8); ctx.lineTo(backX, cy); ctx.lineTo(backX + 6, cy + 8); ctx.stroke();
+2528:     this._backBounds = { cx: backX + 8, cy: cy, r: 16 };
+2529: 
+2530:     // ⏱ 计时（2/4）
+2531:     var timerX = barX + barW * 3 / 8;
+
+===== 第 38 页 / 共 60 页 =====
+2532:     var min = Math.floor(this.timeLeft / 60), sec = Math.floor(this.timeLeft % 60);
+2533:     var timeStr = '⏱+ ' + min + ':' + (sec < 10 ? '0' : '') + sec;
+2534:     var timerColor = this.timeLeft <= 10 ? '#E8735A' : '#5D4037';
+2535:     var flashElapsed = this._flashStart > 0 ? Date.now() - this._flashStart : 9999;
+2536:     var isBlinking = flashElapsed < 3000 && this.timeLeft <= 10;
+2537:     if (!isBlinking || Math.floor(Date.now() / 300) % 2 === 0) {
+2538:       ctx.fillStyle = isBlinking ? '#E8735A' : timerColor;
+2539:       ctx.font = 'bold ' + fsData + 'px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+2540:       ctx.fillText(timeStr, timerX, cy);
+2541:       if (this._tickets.time > 0) {
+2542:         ctx.fillStyle = '#E8735A';
+2543:         ctx.font = 'bold 10px Arial';
+2544:         ctx.fillText('x' + this._tickets.time, timerX + 36, cy - 11);
+2545:       }
+2546:     }
+2547:     this._timerBounds = { cx: timerX, cy: cy, r: 40 };
+2548: 
+2549:     // 💡 提示（3/4）
+2550:     var hintR = 20, hintCX = barX + barW * 5 / 8, hintCY = cy;
+2551:     ctx.fillStyle = '#A0887A'; ctx.font = '22px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+2552:     ctx.fillText('💡', hintCX, hintCY + 1);
+2553:     if (this._tickets.hint > 0) {
+2554:       ctx.fillStyle = '#E8735A';
+2555:       ctx.font = 'bold 10px Arial';
+2556:       ctx.textAlign = 'center';
+2557:       ctx.fillText('x' + this._tickets.hint, hintCX + 18, hintCY - 11);
+2558:     }
+2559: 
+2560:     // 🔊 音效（4/4）
+2561:     var soundR = 16, soundCX = barX + barW * 7 / 8, soundCY = cy;
+2562:     ctx.fillStyle = 'rgba(255,255,255,0.85)';
+2563:     ctx.beginPath(); ctx.arc(soundCX, soundCY, soundR, 0, Math.PI * 2); ctx.fill();
+2564:     ctx.fillStyle = '#5D4037'; ctx.font = '18px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+2565:     ctx.fillText(isBgmOn() ? '🔊' : '🔇', soundCX, soundCY + 1);
+2566: 
+2567:     this._btns = [
+2568:       { id: 'back', cx: backX + 8, cy: cy, r: 18 },
+2569:       { id: 'timer', cx: timerX, cy: cy, r: 40 },
+2570:       { id: 'hint', cx: hintCX, cy: hintCY, r: hintR },
+2571:       { id: 'sound', cx: soundCX, cy: soundCY, r: soundR }
+2572:     ];
+2573:   }
+2574: 
+2575:   _renderComboHud(ctx) {
+2576:     if (!this.layout || this._comboCount < 2 || this._comboHudStart <= 0) return;
+2577:     var elapsed = Date.now() - this._comboHudStart;
+2578:     if (elapsed > 800) return;
+2579:     var centerX = this.layout.imgAreaX + this.layout.imgAreaW * 0.72;
+2580:     var centerY = this.layout.top.oy + this.layout.displayH + 12 - Math.min(1, elapsed / 800) * 6;
+2581:     var alpha = elapsed < 500 ? 1 : Math.max(0, 1 - (elapsed - 500) / 300);
+
+===== 第 39 页 / 共 60 页 =====
+2582:     this._renderComboBubble(ctx, centerX, centerY, alpha);
+2583:   }
+2584: 
+2585:   _renderComboBubble(ctx, centerX, centerY, alpha) {
+2586:     var bubbleW = 72;
+2587:     var bubbleH = 26;
+2588:     var bubbleRadius = 13;
+2589:     var bubbleScale = 1;
+2590:     if (this._comboAnim >= 0 && this._comboAnim < 200) {
+2591:       var animProgress = this._comboAnim / 200;
+2592:       bubbleScale = 1 + Math.sin(animProgress * Math.PI) * 0.18;
+2593:     }
+2594: 
+2595:     ctx.save();
+2596:     ctx.globalAlpha = alpha == null ? 1 : alpha;
+2597:     ctx.translate(centerX, centerY);
+2598:     ctx.scale(bubbleScale, bubbleScale);
+2599:     ctx.translate(-centerX, -centerY);
+2600:     ctx.fillStyle = '#F5A623';
+2601:     ctx.beginPath();
+2602:     ctx.arc(centerX - bubbleW / 2 + bubbleRadius, centerY, bubbleRadius, 0, Math.PI * 2);
+2603:     ctx.fill();
+2604:     ctx.beginPath();
+2605:     ctx.arc(centerX + bubbleW / 2 - bubbleRadius, centerY, bubbleRadius, 0, Math.PI * 2);
+2606:     ctx.fill();
+2607:     ctx.fillRect(centerX - bubbleW / 2 + bubbleRadius, centerY - bubbleRadius, bubbleW - bubbleRadius * 2, bubbleH);
+2608:     ctx.fillRect(centerX - bubbleW / 2, centerY, bubbleW, bubbleRadius);
+2609:     ctx.fillStyle = '#FFFFFF';
+2610:     ctx.font = 'bold 13px Arial';
+2611:     ctx.textAlign = 'center';
+2612:     ctx.textBaseline = 'middle';
+2613:     ctx.fillText('连中 x' + this._comboCount, centerX, centerY);
+2614:     ctx.restore();
+2615:   }
+2616: 
+2617:   _renderEnd(ctx) {
+2618:     var W = sw(), H = sh(), B = baseEdge(), won = this.foundSet.size >= this.levelData.totalDifferences;
+2619:     if (!won) { ctx.fillStyle = 'rgba(200,140,80,0.3)'; ctx.fillRect(0, 0, W, H); }
+2620:     ctx.fillStyle = 'rgba(80,50,30,0.65)'; ctx.fillRect(0, 0, W, H);
+2621:     ctx.fillStyle = won ? C.success : C.primary;
+2622:     ctx.font = 'bold ' + clamp(Math.round(B * 0.07), 22, 36) + 'px Arial';
+2623:     ctx.textAlign = 'center';
+2624:     ctx.textBaseline = 'middle';
+2625:     ctx.fillText(won ? '恭喜过关！' : '时间到！', W / 2, H / 2 - 20);
+2626:     ctx.fillStyle = '#FFFFFF';
+2627:     ctx.font = clamp(Math.round(B * 0.035), 13, 18) + 'px Arial';
+2628:     ctx.fillText('找到 ' + this.foundSet.size + '/' + this.levelData.totalDifferences + ' 处差异', W / 2, H / 2 + 15);
+2629:     if (!this._endTimer) this._scheduleResultScene(won);
+2630:   }
+2631: 
+
+===== 第 40 页 / 共 60 页 =====
+2632:   _scheduleResultScene(won) {
+2633:     var self = this;
+2634:     this._endTimer = setTimeout(function() {
+2635:       GameGlobal.main.switchTo('result', {
+2636:         levelId: self.levelId,
+2637:         levelNum: self.levelNum,
+2638:         won: won,
+2639:         stars: self._stars,
+2640:         score: self._score,
+2641:         found: self.foundSet.size,
+2642:         total: self.levelData.totalDifferences,
+2643:         timeUsed: self._finalTimeUsed,
+2644:         timeLimit: self.levelData.timeLimit,
+2645:         accuracy: self._accuracy,
+2646:         hintUsed: self._hintUsedCount,
+2647:         addTime: self._addTimeCount,
+2648:         speedScore: self._speedScore,
+2649:         hitScore: self._hitScore,
+2650:         bonusScore: self._bonusScore,
+2651:       });
+2652:     }, 1500);
+2653:   }
+2654: 
+2655:   _endGame(won) {
+2656:     if (this.isEnded) return;
+2657:     this.isEnded = true;
+2658:     tt.offTouchStart(this._onTouch);
+2659:     this._finalTimeUsed = this.totalTime - Math.floor(this.timeLeft);
+2660:     if (!won) {
+2661:       this._score = 0;
+2662:       this._stars = 0;
+2663:       this._speedScore = 0;
+2664:       this._hitScore = 0;
+2665:       this._bonusScore = 0;
+2666:       this._accuracy = 0;
+2667:       playTimeUpSound();
+2668:       saveProgress(this.levelId, 0, false, null);
+2669:       return;
+2670:     }
+2671: 
+2672:     // ── 速度分 (40) ──
+2673:     var originalTimeLimit = this.levelData.timeLimit;
+2674:     var originalTimeLeft = Math.max(0, originalTimeLimit - this._finalTimeUsed);
+2675:     var timeRatio = originalTimeLimit > 0 ? originalTimeLeft / originalTimeLimit : 0;
+2676:     var speedScore = 0;
+2677:     if (timeRatio >= 0.7) speedScore = 40;
+2678:     else if (timeRatio >= 0.5) speedScore = 30;
+2679:     else if (timeRatio >= 0.3) speedScore = 20;
+2680:     else speedScore = 10;
+2681: 
+
+===== 第 41 页 / 共 60 页 =====
+2682:     // ── 命中分 (40) ──
+2683:     var accuracy = this.totalClicks > 0 ? this.levelData.totalDifferences / this.totalClicks : 0;
+2684:     var hitScore = 0;
+2685:     if (accuracy >= 1) hitScore = 40;
+2686:     else if (accuracy >= 0.8) hitScore = 30;
+2687:     else if (accuracy >= 0.6) hitScore = 20;
+2688:     else if (accuracy >= 0.4) hitScore = 10;
+2689:     else hitScore = 5;
+2690: 
+2691:     // ── 完美通关加成 (20) ──
+2692:     var bonusScore = 0;
+2693:     if (this._hintUsedCount === 0) bonusScore += 10;
+2694:     if (this._addTimeCount === 0) bonusScore += 10;
+2695: 
+2696:     this._score = speedScore + hitScore + bonusScore;
+2697:     this._speedScore = speedScore;
+2698:     this._hitScore = hitScore;
+2699:     this._bonusScore = bonusScore;
+2700: 
+2701:     // ── 四档星星 ──
+2702:     if (this._score < 40) this._stars = 0;
+2703:     else if (this._score < 60) this._stars = 1;
+2704:     else if (this._score < 80) this._stars = 2;
+2705:     else this._stars = 3;
+2706: 
+2707:     this._accuracy = Math.min(100, Math.round(accuracy * 100));
+2708:     playCompleteSound();
+2709:     saveFirstScore(this.levelId, this._score);
+2710:     var nextId = getNextLevelId(this.levelId);
+2711:     saveProgress(this.levelId, this._stars, won, nextId);
+2712:   }
+2713: 
+2714:   _onTouch(event) {
+2715:     if (this.isEnded || this._victoryCountdown > 0 || !event.touches || !event.touches.length || !this._diffsNormalized) return;
+2716:     var touch = event.touches[0];
+2717:     var touchX = touch.clientX != null ? touch.clientX : (touch.x != null ? touch.x : 0);
+2718:     var touchY = touch.clientY != null ? touch.clientY : (touch.y != null ? touch.y : 0);
+2719:     if (this._handleToolbarTouch(touchX, touchY)) return;
+2720:     if (!this.layout) return;
+2721: 
+2722:     var imageOrigin = this._getTouchedImageOrigin(touchX, touchY);
+2723:     if (!imageOrigin) return;
+2724: 
+2725:     this.totalClicks++;
+2726:     var imageX = (touchX - imageOrigin.x) * this._coordScale;
+2727:     var imageY = (touchY - imageOrigin.y) * this._coordScale;
+2728:     var result = findHit(imageX, imageY, this.differences, this.foundSet);
+2729:     if (this.totalClicks <= 3) {
+2730:       console.log('[touch] x=' + Math.round(imageX) + ' y=' + Math.round(imageY) + ' hit=' + result.hit);
+2731:     }
+
+===== 第 42 页 / 共 60 页 =====
+2732: 
+2733:     if (result.hit) {
+2734:       this._handleDiffHit(result.diffId);
+2735:       if (isAllFound(this.foundSet, this.levelData.totalDifferences)) {
+2736:         this._startVictoryCountdown();
+2737:       }
+2738:     } else {
+2739:       this._handleMiss(touchX, touchY);
+2740:     }
+2741:   }
+2742: 
+2743:   _handleToolbarTouch(touchX, touchY) {
+2744:     for (var btnIndex = 0; btnIndex < this._btns.length; btnIndex++) {
+2745:       var button = this._btns[btnIndex];
+2746:       var dx = touchX - button.cx;
+2747:       var dy = touchY - button.cy;
+2748:       if (dx * dx + dy * dy > button.r * button.r) continue;
+2749: 
+2750:       if (button.id === 'back') this._onBack();
+2751:       else if (button.id === 'timer') this._onAddTime();
+2752:       else if (button.id === 'hint') this._useHint();
+2753:       else if (button.id === 'sound') toggleBgm();
+2754:       return true;
+2755:     }
+2756:     return false;
+2757:   }
+2758: 
+2759:   _getTouchedImageOrigin(touchX, touchY) {
+2760:     var layout = this.layout;
+2761:     if (touchX >= layout.top.ox && touchX <= layout.top.ox + layout.displayW &&
+2762:         touchY >= layout.top.oy && touchY <= layout.top.oy + layout.displayH) {
+2763:       return { x: layout.top.ox, y: layout.top.oy };
+2764:     }
+2765:     if (touchX >= layout.bottom.ox && touchX <= layout.bottom.ox + layout.displayW &&
+2766:         touchY >= layout.bottom.oy && touchY <= layout.bottom.oy + layout.displayH) {
+2767:       return { x: layout.bottom.ox, y: layout.bottom.oy };
+2768:     }
+2769:     return null;
+2770:   }
+2771: 
+2772:   _handleDiffHit(diffId) {
+2773:     this.foundSet.add(diffId);
+2774:     vibrateShort();
+2775:     playHitSound();
+2776:     if (this.hintHighlightId === diffId) this.hintHighlightId = -1;
+2777:     this._addHitHearts(diffId);
+2778:     this._comboCount = this._lastHit ? this._comboCount + 1 : 1;
+2779:     if (this._comboCount >= 2) {
+2780:       this._comboAnim = 0;
+2781:       this._comboHudStart = Date.now();
+
+===== 第 43 页 / 共 60 页 =====
+2782:     }
+2783:     this._lastHit = true;
+2784:   }
+2785: 
+2786:   _addHitHearts(diffId) {
+2787:     var hitDiff = this._findDiffById(diffId);
+2788:     if (!hitDiff || !this.layout) return;
+2789: 
+2790:     var center = this._getDiffCenter(hitDiff);
+2791:     if (!center) return;
+2792: 
+2793:     var displayScale = this.layout.displayW / this._imgW;
+2794:     this.hitHearts.push(
+2795:       {
+2796:         sx: this.layout.top.ox + center.x * displayScale,
+2797:         sy: this.layout.top.oy + center.y * displayScale + 8,
+2798:         scale: 0,
+2799:         age: 0,
+2800:       },
+2801:       {
+2802:         sx: this.layout.bottom.ox + center.x * displayScale,
+2803:         sy: this.layout.bottom.oy + center.y * displayScale + 8,
+2804:         scale: 0,
+2805:         age: 0,
+2806:       }
+2807:     );
+2808:   }
+2809: 
+2810:   _findDiffById(diffId) {
+2811:     for (var diffIndex = 0; diffIndex < this.differences.length; diffIndex++) {
+2812:       if (this.differences[diffIndex].id === diffId) return this.differences[diffIndex];
+2813:     }
+2814:     return null;
+2815:   }
+2816: 
+2817:   _getDiffCenter(diff) {
+2818:     if (diff.type === 'circle' && diff.center) return { x: diff.center.x, y: diff.center.y };
+2819:     if (diff.type !== 'polygon' || !diff.vertices || diff.vertices.length === 0) return null;
+2820: 
+2821:     var centerX = 0;
+2822:     var centerY = 0;
+2823:     for (var vertexIndex = 0; vertexIndex < diff.vertices.length; vertexIndex++) {
+2824:       centerX += diff.vertices[vertexIndex].x;
+2825:       centerY += diff.vertices[vertexIndex].y;
+2826:     }
+2827:     return { x: centerX / diff.vertices.length, y: centerY / diff.vertices.length };
+2828:   }
+2829: 
+2830:   _startVictoryCountdown() {
+2831:     var now = Date.now();
+
+===== 第 44 页 / 共 60 页 =====
+2832:     this.timeLeft = Math.max(0, this.totalTime - (now - this._startTime) / 1000);
+2833:     this._finalTimeUsed = this.totalTime - Math.floor(this.timeLeft);
+2834:     this._timerFrozen = true;
+2835:     this._victoryCountdown = 2000;
+2836:     this._particles = [];
+2837:     var emojis = ['🌸','✨','🎉','💫','🌺'];
+2838:     for (var particleIndex = 0; particleIndex < 35; particleIndex++) {
+2839:       this._particles.push({
+2840:         x: Math.random() * sw(),
+2841:         y: -20 - Math.random() * 100,
+2842:         vx: (Math.random() - 0.5) * 6,
+2843:         vy: Math.random() * 3 + 1,
+2844:         emoji: emojis[Math.floor(Math.random() * emojis.length)],
+2845:         sz: 8 + Math.random() * 10,
+2846:         rot: Math.random() * Math.PI * 2,
+2847:         vr: (Math.random() - 0.5) * 0.05,
+2848:       });
+2849:     }
+2850:   }
+2851: 
+2852:   _handleMiss(touchX, touchY) {
+2853:     vibrateLong();
+2854:     playMissSound();
+2855:     this.missHearts.push({
+2856:       sx: touchX,
+2857:       sy: touchY,
+2858:       scale: 1,
+2859:       age: 0,
+2860:       phase: 'full',
+2861:       splitX: 0,
+2862:       alpha: 1,
+2863:     });
+2864:     this._comboCount = 0;
+2865:     this._comboHudStart = 0;
+2866:     this._lastHit = false;
+2867:   }
+2868: 
+2869:   _onBack() {
+2870:     this._comboCount = 0;
+2871:     this._comboHudStart = 0;
+2872:     tt.offTouchStart(this._onTouch);
+2873:     var worldIdx = parseInt(this.levelId.split('/')[0].replace('chapter-',''),10) - 1;
+2874:     GameGlobal.main.switchTo('world', { worldIdx: worldIdx });
+2875:   }
+2876: 
+2877:   async _onAddTime() {
+2878:     if (consumeTimeTicket()) {
+2879:       this._tickets = getTickets();
+2880:       this._grantAddTime();
+2881:       this._showToast('加时 +30s');
+
+===== 第 45 页 / 共 60 页 =====
+2882:       return;
+2883:     }
+2884: 
+2885:     var reward = await showRewardVideoAd();
+2886:     if (!reward.completed) return;
+2887:     this._grantAddTime();
+2888:   }
+2889: 
+2890:   _grantAddTime() {
+2891:     this.totalTime += 30;
+2892:     this.timeLeft += 30;
+2893:     this._addTimeCount++;
+2894:   }
+2895: 
+2896:   async _useHint() {
+2897:     if (consumeHintTicket()) {
+2898:       this._tickets = getTickets();
+2899:       this._hintUsedCount++;
+2900:       this._showRandomHint();
+2901:       this._showToast('已使用提示券');
+2902:       return;
+2903:     }
+2904: 
+2905:     var reward = await showRewardVideoAd();
+2906:     if (!reward.completed) return;
+2907:     this._hintUsedCount++;
+2908:     this._showRandomHint();
+2909:   }
+2910: 
+2911:   _showRandomHint() {
+2912:     var unfoundDiffs = [];
+2913:     for (var diffIndex = 0; diffIndex < this.differences.length; diffIndex++) {
+2914:       if (!this.foundSet.has(this.differences[diffIndex].id)) {
+2915:         unfoundDiffs.push(this.differences[diffIndex]);
+2916:       }
+2917:     }
+2918:     if (unfoundDiffs.length) {
+2919:       var hintDiff = unfoundDiffs[Math.floor(Math.random() * unfoundDiffs.length)];
+2920:       this.hintHighlightId = hintDiff.id;
+2921:       this.hintHighlightEnd = Date.now() + 3000;
+2922:     }
+2923:   }
+2924: 
+2925:   _showToast(title) {
+2926:     if (typeof tt !== 'undefined' && tt.showToast) {
+2927:       tt.showToast({ title: title, icon: 'none' });
+2928:     }
+2929:   }
+2930: }
+2931: 
+
+===== 第 46 页 / 共 60 页 =====
+2932: // ===== FILE: src/scenes/resultScene.js =====
+2933: /**
+2934:  * 结算页 — 明信片卡片风格
+2935:  */
+2936: 
+2937: import { baseEdge, sw, sh, clamp, C, roundRect, drawBgPaws } from '../config/theme';
+2938: import { getProgress, saveHighScore } from '../core/platformAPI';
+2939: import { getNextLevelId, hasNextLevel } from '../core/levelManager';
+2940: 
+2941: export default class ResultScene {
+2942:   constructor(params) {
+2943:     this.won = params.won || false;
+2944:     this.stars = params.stars || 0;
+2945:     this.score = params.score || 0;
+2946:     this.found = params.found || 0;
+2947:     this.total = params.total || 0;
+2948:     this.timeUsed = params.timeUsed || 0;
+2949:     this.timeLimit = params.timeLimit || 0;
+2950:     this.accuracy = params.accuracy || 0;
+2951:     this.hintUsed = params.hintUsed || 0;
+2952:     this.addTime = params.addTime || 0;
+2953:     this.levelId = params.levelId || 'chapter-1/level-1';
+2954:     this.levelNum = params.levelNum || 1;
+2955: 
+2956:     this.speedScore = params.speedScore || 0;
+2957:     this.hitScore = params.hitScore || 0;
+2958:     this.bonusScore = params.bonusScore || 0;
+2959:     this._firstScore = 0;
+2960:     this.buttons = [];
+2961:     this._animT = 0;
+2962:     this._animating = true;
+2963:     this._lastTs = 0;
+2964:     this._onTouch = this._onTouch.bind(this);
+2965:   }
+2966: 
+2967:   init() {
+2968:     this._progress = getProgress();
+2969:     var levelId = this.levelId;
+2970:     var curHigh = (this._progress.highScores || {})[levelId] || 0;
+2971:     if (this.score > curHigh) { curHigh = this.score; saveHighScore(levelId, this.score); }
+2972:     this._bestScore = curHigh;
+2973:     this._firstScore = (this._progress.firstScores || {})[levelId] || this.score;
+2974:     this._animT = 0;
+2975:     this._animating = true;
+2976:     this._lastTs = Date.now();
+2977:     tt.onTouchStart(this._onTouch);
+2978:   }
+2979: 
+2980:   update() {
+2981:     if (this._animating) {
+
+===== 第 47 页 / 共 60 页 =====
+2982:       var now = Date.now();
+2983:       var elapsed = now - (this._lastTs || now);
+2984:       this._lastTs = now;
+2985:       this._animT = Math.min(300, this._animT + elapsed);
+2986:       if (this._animT >= 300) this._animating = false;
+2987:     }
+2988:   }
+2989: 
+2990:   render(ctx) {
+2991:     var B = baseEdge(), W = sw(), H = sh();
+2992:     ctx.fillStyle = '#FFF8F0'; ctx.fillRect(0, 0, W, H);
+2993:     drawBgPaws(ctx, W, H);
+2994: 
+2995:     var cx = W / 2;
+2996: 
+2997:     // 卡片尺寸
+2998:     var cardW = W * 0.84, cardX = (W - cardW) / 2;
+2999:     var titleSize = clamp(Math.round(B * 0.085), 28, 42);
+3000:     var starSize = clamp(Math.round(B * 0.1), 40, 64);
+3001:     var infoSize = clamp(Math.round(B * 0.024), 14, 18);
+3002:     var btnW = Math.round(cardW * 0.7);
+3003:     var btnH = clamp(Math.round(B * 0.065), 42, 54);
+3004:     var btnGap = 24;
+3005: 
+3006:     // 内容高度
+3007:     var pawDecoH = 18; // 顶部爪印装饰
+3008:     var padV = 20;
+3009:     var contentH = pawDecoH + titleSize + 16 + starSize + 14 + infoSize*5 + 14*4 + 20 + (btnH + btnGap) * 3 + padV * 2;
+3010:     var cardH = Math.min(contentH, H * 0.85);
+3011: 
+3012:     // 滑入动画：卡片从屏幕底滑上
+3013:     var cardTargetY = Math.max(4, (H - cardH) / 2); // 垂直居中
+3014:     var cardY;
+3015:     if (!this._animating) {
+3016:       cardY = cardTargetY;
+3017:     } else {
+3018:       var slideProgress = Math.min(1, this._animT / 300);
+3019:       slideProgress = 1 - Math.pow(1 - slideProgress, 3); // ease-out cubic
+3020:       cardY = H + (cardTargetY - H) * slideProgress; // H→cardTargetY
+3021:     }
+3022: 
+3023:     // 投影
+3024:     ctx.fillStyle = 'rgba(0,0,0,0.08)';
+3025:     ctx.fillRect(cardX + 3, cardY + 4, cardW, cardH);
+3026:     // 卡片主体
+3027:     ctx.fillStyle = '#FAF5F0';
+3028:     ctx.fillRect(cardX, cardY, cardW, cardH);
+3029:     // 边框
+3030:     ctx.strokeStyle = '#C49A6C'; ctx.lineWidth = 2;
+3031:     ctx.strokeRect(cardX, cardY, cardW, cardH);
+
+===== 第 48 页 / 共 60 页 =====
+3032:     // 内线
+3033:     ctx.strokeStyle = 'rgba(196,154,108,0.2)'; ctx.lineWidth = 1;
+3034:     ctx.strokeRect(cardX + 6, cardY + 6, cardW - 12, cardH - 12);
+3035: 
+3036:     // 顶部爪印装饰行
+3037:     var pawY = cardY + padV;
+3038:     var pawS = 8;
+3039:     for (var pi = 0; pi < 5; pi++) {
+3040:       var px = cardX + cardW * 0.2 + pi * cardW * 0.15;
+3041:       ctx.fillStyle = 'rgba(196,154,108,0.3)';
+3042:       ctx.beginPath(); ctx.arc(px, pawY, pawS*0.25, 0, Math.PI*2); ctx.fill();
+3043:       ctx.beginPath(); ctx.arc(px - pawS*0.28, pawY - pawS*0.28, pawS*0.1, 0, Math.PI*2); ctx.fill();
+3044:       ctx.beginPath(); ctx.arc(px + pawS*0.28, pawY - pawS*0.28, pawS*0.1, 0, Math.PI*2); ctx.fill();
+3045:     }
+3046: 
+3047:     var cy = pawY + pawDecoH;
+3048: 
+3049:     // 🎉 标题
+3050:     cy += titleSize / 2;
+3051:     ctx.fillStyle = this.won ? C.success : C.primary;
+3052:     ctx.font = 'bold ' + titleSize + 'px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+3053:     ctx.fillText(this.won ? '🎉 恭喜通关！' : '😢 时间到', cx, cy);
+3054:     cy += titleSize / 2 + 16;
+3055: 
+3056:     // ⭐ 四档文字星星
+3057:     if (this.won) {
+3058:       var starLabels = ['☆☆☆', '★☆☆', '★★☆', '★★★'];
+3059:       ctx.fillStyle = '#C49A6C'; ctx.font = starSize + 'px Arial';
+3060:       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+3061:       ctx.fillText(starLabels[this.stars] || '☆☆☆', cx, cy);
+3062:       cy += starSize / 2 + 14;
+3063:     }
+3064: 
+3065:     // 数据行
+3066:     var lineGap = infoSize + 14;
+3067:     ctx.fillStyle = '#8B7B6B'; ctx.font = infoSize + 'px Arial'; ctx.textBaseline = 'middle';
+3068:     if (this.won) {
+3069:       var min = Math.floor(this.timeUsed / 60), sec = this.timeUsed % 60;
+3070:       ctx.fillText('⏱ 用时 ' + min + ':' + (sec < 10 ? '0' : '') + sec + (this.addTime > 0 ? ' (+' + this.addTime + ')' : ''), cx, cy); cy += lineGap;
+3071:       ctx.fillText('🎯 准确率 ' + this.accuracy + '%', cx, cy); cy += lineGap;
+3072:       ctx.fillStyle = C.text; ctx.font = 'bold ' + (infoSize + 4) + 'px Arial';
+3073:       ctx.fillText('🔥 综合评分 ' + this.score + ' 分', cx, cy); cy += lineGap;
+3074:       ctx.fillStyle = '#8B7B6B'; ctx.font = infoSize + 'px Arial';
+3075:       ctx.fillText('速度 ' + this.speedScore + '  命中 ' + this.hitScore + '  加成 ' + this.bonusScore, cx, cy); cy += lineGap;
+3076:       ctx.fillText('🎯 首次评分 ' + this._firstScore + ' 分', cx, cy); cy += lineGap;
+3077:       ctx.fillText('🏆 最高评分 ' + this._bestScore + ' 分', cx, cy); cy += infoSize + 12;
+3078:     } else {
+3079:       ctx.fillText('🔍 找到 ' + this.found + '/' + this.total, cx, cy);
+3080:       cy += lineGap;
+3081:     }
+
+===== 第 49 页 / 共 60 页 =====
+3082: 
+3083:     // 药丸按钮
+3084:     this.buttons = [];
+3085:     var btnDefs = [];
+3086:     this._nextLevelId = getNextLevelId(this.levelId);
+3087:     var hasNext = hasNextLevel(this.levelId);
+3088: 
+3089:     if (this.won && hasNext) btnDefs.push({ id: 'next', label: '下一关 ▶', bg: '#FF8C7A', color: '#FFF' });
+3090:     btnDefs.push({ id: 'replay', label: '再玩一次', bg: '#C49A6C', color: '#FFF' });
+3091:     btnDefs.push({ id: 'home', label: '🏠 首页', bg: 'rgba(200,160,120,0.15)', color: '#8B7B6B' });
+3092: 
+3093:     for (var buttonIndex = 0; buttonIndex < btnDefs.length; buttonIndex++) {
+3094:       var buttonDef = btnDefs[buttonIndex];
+3095:       var buttonX = (W - btnW) / 2;
+3096:       var buttonY = cy;
+3097:       var buttonRadius = btnH / 2;
+3098:       ctx.fillStyle = buttonDef.bg;
+3099:       ctx.beginPath();
+3100:       ctx.moveTo(buttonX + buttonRadius, buttonY);
+3101:       ctx.lineTo(buttonX + btnW - buttonRadius, buttonY);
+3102:       ctx.arcTo(buttonX + btnW, buttonY, buttonX + btnW, buttonY + buttonRadius, buttonRadius);
+3103:       ctx.arcTo(buttonX + btnW, buttonY + btnH, buttonX + btnW - buttonRadius, buttonY + btnH, buttonRadius);
+3104:       ctx.lineTo(buttonX + buttonRadius, buttonY + btnH);
+3105:       ctx.arcTo(buttonX, buttonY + btnH, buttonX, buttonY + btnH - buttonRadius, buttonRadius);
+3106:       ctx.arcTo(buttonX, buttonY, buttonX + buttonRadius, buttonY, buttonRadius);
+3107:       ctx.closePath();
+3108:       ctx.fill();
+3109:       ctx.fillStyle = buttonDef.color;
+3110:       ctx.font = 'bold ' + clamp(Math.round(B * 0.028), 13, 17) + 'px Arial';
+3111:       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+3112:       ctx.fillText(buttonDef.label, cx, buttonY + btnH / 2);
+3113:       this.buttons.push({ id: buttonDef.id, x: buttonX, y: buttonY, w: btnW, h: btnH });
+3114:       cy += btnH + btnGap;
+3115:     }
+3116:   }
+3117: 
+3118:   destroy() { tt.offTouchStart(this._onTouch); }
+3119: 
+3120:   _onTouch(event) {
+3121:     var touch = (event.touches && event.touches[0]) || (event.changedTouches && event.changedTouches[0]);
+3122:     if (!touch) return;
+3123:     var tx = touch.clientX != null ? touch.clientX : (touch.x != null ? touch.x : 0);
+3124:     var ty = touch.clientY != null ? touch.clientY : (touch.y != null ? touch.y : 0);
+3125:     for (var i = 0; i < this.buttons.length; i++) {
+3126:       var btn = this.buttons[i];
+3127:       if (tx >= btn.x && tx <= btn.x + btn.w && ty >= btn.y && ty <= btn.y + btn.h) {
+3128:         tt.offTouchStart(this._onTouch);
+3129:         if (btn.id === 'replay') GameGlobal.main.switchTo('game', { levelId: this.levelId, levelNum: this.levelNum });
+3130:         else if (btn.id === 'next' && this._nextLevelId) {
+3131:           var nextLevelNum = parseInt(this._nextLevelId.split('/')[1].replace('level-', ''), 10);
+
+===== 第 50 页 / 共 60 页 =====
+3132:           GameGlobal.main.switchTo('game', { levelId: this._nextLevelId, levelNum: nextLevelNum });
+3133:         }
+3134:         else if (btn.id === 'home') GameGlobal.main.switchTo('home');
+3135:         return;
+3136:       }
+3137:     }
+3138:   }
+3139: }
+3140: 
+3141: // ===== FILE: src/data/levels/index.js =====
+3142: import chapter1Level1 from './chapter-1/level-1';
+3143: import chapter1Level2 from './chapter-1/level-2';
+3144: import chapter1Level3 from './chapter-1/level-3';
+3145: import chapter1Level4 from './chapter-1/level-4';
+3146: import chapter1Level5 from './chapter-1/level-5';
+3147: import chapter1Level6 from './chapter-1/level-6';
+3148: import chapter1Level7 from './chapter-1/level-7';
+3149: import chapter1Level8 from './chapter-1/level-8';
+3150: import chapter1Level9 from './chapter-1/level-9';
+3151: import chapter1Level10 from './chapter-1/level-10';
+3152: import chapter1Level11 from './chapter-1/level-11';
+3153: import chapter1Level12 from './chapter-1/level-12';
+3154: import chapter2Level1 from './chapter-2/level-1';
+3155: import chapter2Level2 from './chapter-2/level-2';
+3156: import chapter2Level3 from './chapter-2/level-3';
+3157: import chapter2Level4 from './chapter-2/level-4';
+3158: import chapter2Level5 from './chapter-2/level-5';
+3159: import chapter2Level6 from './chapter-2/level-6';
+3160: import chapter2Level7 from './chapter-2/level-7';
+3161: import chapter2Level8 from './chapter-2/level-8';
+3162: import chapter2Level9 from './chapter-2/level-9';
+3163: import chapter2Level10 from './chapter-2/level-10';
+3164: import chapter2Level11 from './chapter-2/level-11';
+3165: import chapter2Level12 from './chapter-2/level-12';
+3166: import chapter3Level1 from './chapter-3/level-1';
+3167: import chapter3Level2 from './chapter-3/level-2';
+3168: import chapter3Level3 from './chapter-3/level-3';
+3169: import chapter3Level4 from './chapter-3/level-4';
+3170: import chapter3Level5 from './chapter-3/level-5';
+3171: import chapter3Level6 from './chapter-3/level-6';
+3172: import chapter3Level7 from './chapter-3/level-7';
+3173: import chapter3Level8 from './chapter-3/level-8';
+3174: import chapter3Level9 from './chapter-3/level-9';
+3175: import chapter3Level10 from './chapter-3/level-10';
+3176: import chapter3Level11 from './chapter-3/level-11';
+3177: import chapter3Level12 from './chapter-3/level-12';
+3178: 
+3179: export const LEVELS = [
+3180:   chapter1Level1, chapter1Level2, chapter1Level3, chapter1Level4, chapter1Level5, chapter1Level6,
+3181:   chapter1Level7, chapter1Level8, chapter1Level9, chapter1Level10, chapter1Level11, chapter1Level12,
+
+===== 第 51 页 / 共 60 页 =====
+3182:   chapter2Level1, chapter2Level2, chapter2Level3, chapter2Level4, chapter2Level5, chapter2Level6,
+3183:   chapter2Level7, chapter2Level8, chapter2Level9, chapter2Level10, chapter2Level11, chapter2Level12,
+3184:   chapter3Level1, chapter3Level2, chapter3Level3, chapter3Level4, chapter3Level5, chapter3Level6,
+3185:   chapter3Level7, chapter3Level8, chapter3Level9, chapter3Level10, chapter3Level11, chapter3Level12,
+3186: ];
+3187: 
+3188: // ===== FILE: src/data/levels/chapter-1/level-1.js =====
+3189: export default {
+3190:   id: 'chapter-1/level-1',
+3191:   name: '春日花园',
+3192:   difficulty: 1,
+3193:   timeLimit: 90,
+3194:   hintCount: 1,
+3195: 
+3196:   images: {
+3197:     original: 'chapter-1/level-1/original.jpg',
+3198:     altered: 'chapter-1/level-1/altered.jpg',
+3199:   },
+3200: 
+3201:   differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}',
+3202:   totalDifferences: 5,
+3203: };
+3204: 
+3205: // ===== FILE: src/data/levels/chapter-1/level-10.js =====
+3206: export default { id: 'chapter-1/level-10', name: '海底世界', difficulty: 2, timeLimit: 60, hintCount: 3, images: { original: 'chapter-1/level-10/original.jpg', altered: 'chapter-1/level-10/altered.jpg' }, differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}', totalDifferences: 5 };
+3207: 
+3208: // ===== FILE: src/data/levels/chapter-1/level-11.js =====
+3209: export default { id: 'chapter-1/level-11', name: '动物乐园', difficulty: 2, timeLimit: 60, hintCount: 2, images: { original: 'chapter-1/level-11/original.jpg', altered: 'chapter-1/level-11/altered.jpg' }, differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}', totalDifferences: 5 };
+3210: 
+3211: // ===== FILE: src/data/levels/chapter-1/level-12.js =====
+3212: export default { id: 'chapter-1/level-12', name: '节日烟花', difficulty: 2, timeLimit: 60, hintCount: 3, images: { original: 'chapter-1/level-12/original.jpg', altered: 'chapter-1/level-12/altered.jpg' }, differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}', totalDifferences: 5 };
+3213: 
+3214: // ===== FILE: src/data/levels/chapter-1/level-2.js =====
+3215: export default {
+3216: id: 'chapter-1/level-2',
+3217:   name: '夏日海滩',
+3218:   difficulty: 1,
+3219:   timeLimit: 60,
+3220:   hintCount: 4,
+3221: 
+3222:   images: {
+3223:     original: 'chapter-1/level-2/original.jpg',
+3224:     altered: 'chapter-1/level-2/altered.jpg',
+3225:   },
+3226: 
+3227:   differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}',
+3228:   totalDifferences: 5,
+3229: };
+3230: 
+3231: // ===== FILE: src/data/levels/chapter-1/level-3.js =====
+
+===== 第 52 页 / 共 60 页 =====
+3232: export default {
+3233:   id: 'chapter-1/level-3',
+3234:   name: '秋叶小径',
+3235:   difficulty: 1,
+3236:   timeLimit: 60,
+3237:   hintCount: 4,
+3238: 
+3239:   images: { original: 'chapter-1/level-3/original.jpg', altered: 'chapter-1/level-3/altered.jpg' },
+3240: 
+3241:   differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}',
+3242:   totalDifferences: 5,
+3243: };
+3244: 
+3245: // ===== FILE: src/data/levels/chapter-1/level-4.js =====
+3246: export default {
+3247:   id: 'chapter-1/level-4',
+3248:   name: '冬日雪景',
+3249:   difficulty: 1,
+3250:   timeLimit: 60,
+3251:   hintCount: 3,
+3252: 
+3253:   images: { original: 'chapter-1/level-4/original.jpg', altered: 'chapter-1/level-4/altered.jpg' },
+3254: 
+3255:   differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}',
+3256:   totalDifferences: 5,
+3257: };
+3258: 
+3259: // ===== FILE: src/data/levels/chapter-1/level-5.js =====
+3260: export default { id: 'chapter-1/level-5', name: '星空夜晚', difficulty: 1, timeLimit: 60, hintCount: 4, images: { original: 'chapter-1/level-5/original.jpg', altered: 'chapter-1/level-5/altered.jpg' }, differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}', totalDifferences: 4 };
+3261: 
+3262: // ===== FILE: src/data/levels/chapter-1/level-6.js =====
+3263: export default { id: 'chapter-1/level-6', name: '森林小屋', difficulty: 1, timeLimit: 60, hintCount: 4, images: { original: 'chapter-1/level-6/original.jpg', altered: 'chapter-1/level-6/altered.jpg' }, differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}', totalDifferences: 5 };
+3264: 
+3265: // ===== FILE: src/data/levels/chapter-1/level-7.js =====
+3266: export default { id: 'chapter-1/level-7', name: '城市公园', difficulty: 1, timeLimit: 60, hintCount: 3, images: { original: 'chapter-1/level-7/original.jpg', altered: 'chapter-1/level-7/altered.jpg' }, differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}', totalDifferences: 5 };
+3267: 
+3268: // ===== FILE: src/data/levels/chapter-1/level-8.js =====
+3269: export default { id: 'chapter-1/level-8', name: '热闹集市', difficulty: 2, timeLimit: 60, hintCount: 3, images: { original: 'chapter-1/level-8/original.jpg', altered: 'chapter-1/level-8/altered.jpg' }, differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}', totalDifferences: 5 };
+3270: 
+3271: // ===== FILE: src/data/levels/chapter-1/level-9.js =====
+3272: export default { id: 'chapter-1/level-9', name: '古镇老街', difficulty: 2, timeLimit: 60, hintCount: 3, images: { original: 'chapter-1/level-9/original.jpg', altered: 'chapter-1/level-9/altered.jpg' }, differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}', totalDifferences: 5 };
+3273: 
+3274: // ===== FILE: src/data/levels/chapter-2/level-1.js =====
+3275: export default {
+3276:   id: 'chapter-2/level-1',
+3277:   name: '番茄小农夫',
+3278:   difficulty: 2,
+3279:   timeLimit: 60,
+3280:   hintCount: 4,
+3281: 
+
+===== 第 53 页 / 共 60 页 =====
+3282:   images: {
+3283:     original: 'chapter-2/level-1/original.jpg',
+3284:     altered: 'chapter-2/level-1/altered.jpg',
+3285:   },
+3286: 
+3287:   differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}',
+3288:   totalDifferences: 6,
+3289: };
+3290: 
+3291: // ===== FILE: src/data/levels/chapter-2/level-10.js =====
+3292: export default {
+3293:   id: 'chapter-2/level-10',
+3294:   name: '土豆藏宝图',
+3295:   difficulty: 3,
+3296:   timeLimit: 60,
+3297:   hintCount: 2,
+3298: 
+3299:   images: {
+3300:     original: 'chapter-2/level-10/original.jpg',
+3301:     altered: 'chapter-2/level-10/altered.jpg',
+3302:   },
+3303: 
+3304:   differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}',
+3305:   totalDifferences: 5,
+3306: };
+3307: 
+3308: // ===== FILE: src/data/levels/chapter-2/level-11.js =====
+3309: export default {
+3310:   id: 'chapter-2/level-11',
+3311:   name: '西兰花城堡',
+3312:   difficulty: 3,
+3313:   timeLimit: 60,
+3314:   hintCount: 4,
+3315: 
+3316:   images: {
+3317:     original: 'chapter-2/level-11/original.jpg',
+3318:     altered: 'chapter-2/level-11/altered.jpg',
+3319:   },
+3320: 
+3321:   differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}',
+3322:   totalDifferences: 5,
+3323: };
+3324: 
+3325: // ===== FILE: src/data/levels/chapter-2/level-12.js =====
+3326: export default {
+3327:   id: 'chapter-2/level-12',
+3328:   name: '辣椒大挑战',
+3329:   difficulty: 3,
+3330:   timeLimit: 60,
+3331:   hintCount: 4,
+
+===== 第 54 页 / 共 60 页 =====
+3332: 
+3333:   images: {
+3334:     original: 'chapter-2/level-12/original.jpg',
+3335:     altered: 'chapter-2/level-12/altered.jpg',
+3336:   },
+3337: 
+3338:   differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}',
+3339:   totalDifferences: 5,
+3340: };
+3341: 
+3342: // ===== FILE: src/data/levels/chapter-2/level-2.js =====
+3343: export default {
+3344:   id: 'chapter-2/level-2',
+3345:   name: '黄瓜运动会',
+3346:   difficulty: 2,
+3347:   timeLimit: 60,
+3348:   hintCount: 4,
+3349: 
+3350:   images: {
+3351:     original: 'chapter-2/level-2/original.jpg',
+3352:     altered: 'chapter-2/level-2/altered.jpg',
+3353:   },
+3354: 
+3355:   differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}',
+3356:   totalDifferences: 5,
+3357: };
+3358: 
+3359: // ===== FILE: src/data/levels/chapter-2/level-3.js =====
+3360: export default {
+3361:   id: 'chapter-2/level-3',
+3362:   name: '萝卜大冒险',
+3363:   difficulty: 2,
+3364:   timeLimit: 60,
+3365:   hintCount: 4,
+3366: 
+3367:   images: {
+3368:     original: 'chapter-2/level-3/original.jpg',
+3369:     altered: 'chapter-2/level-3/altered.jpg',
+3370:   },
+3371: 
+3372:   differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}',
+3373:   totalDifferences: 5,
+3374: };
+3375: 
+3376: // ===== FILE: src/data/levels/chapter-2/level-4.js =====
+3377: export default {
+3378:   id: 'chapter-2/level-4',
+3379:   name: '玉米迷宫的',
+3380:   difficulty: 2,
+3381:   timeLimit: 60,
+
+===== 第 55 页 / 共 60 页 =====
+3382:   hintCount: 3,
+3383: 
+3384:   images: {
+3385:     original: 'chapter-2/level-4/original.jpg',
+3386:     altered: 'chapter-2/level-4/altered.jpg',
+3387:   },
+3388: 
+3389:   differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}',
+3390:   totalDifferences: 5,
+3391: };
+3392: 
+3393: // ===== FILE: src/data/levels/chapter-2/level-5.js =====
+3394: export default {
+3395:   id: 'chapter-2/level-5',
+3396:   name: '蘑菇躲猫猫',
+3397:   difficulty: 2,
+3398:   timeLimit: 60,
+3399:   hintCount: 2,
+3400: 
+3401:   images: {
+3402:     original: 'chapter-2/level-5/original.jpg',
+3403:     altered: 'chapter-2/level-5/altered.jpg',
+3404:   },
+3405: 
+3406:   differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}',
+3407:   totalDifferences: 5,
+3408: };
+3409: 
+3410: // ===== FILE: src/data/levels/chapter-2/level-6.js =====
+3411: export default {
+3412:   id: 'chapter-2/level-6',
+3413:   name: '南瓜灯之夜',
+3414:   difficulty: 2,
+3415:   timeLimit: 60,
+3416:   hintCount: 4,
+3417: 
+3418:   images: {
+3419:     original: 'chapter-2/level-6/original.jpg',
+3420:     altered: 'chapter-2/level-6/altered.jpg',
+3421:   },
+3422: 
+3423:   differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}',
+3424:   totalDifferences: 5,
+3425: };
+3426: 
+3427: // ===== FILE: src/data/levels/chapter-2/level-7.js =====
+3428: export default {
+3429:   id: 'chapter-2/level-7',
+3430:   name: '豌豆射手赛',
+3431:   difficulty: 3,
+
+===== 第 56 页 / 共 60 页 =====
+3432:   timeLimit: 60,
+3433:   hintCount: 4,
+3434: 
+3435:   images: {
+3436:     original: 'chapter-2/level-7/original.jpg',
+3437:     altered: 'chapter-2/level-7/altered.jpg',
+3438:   },
+3439: 
+3440:   differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}',
+3441:   totalDifferences: 5,
+3442: };
+3443: 
+3444: // ===== FILE: src/data/levels/chapter-2/level-8.js =====
+3445: export default {
+3446:   id: 'chapter-2/level-8',
+3447:   name: '洋葱辣眼睛',
+3448:   difficulty: 3,
+3449:   timeLimit: 60,
+3450:   hintCount: 4,
+3451: 
+3452:   images: {
+3453:     original: 'chapter-2/level-8/original.jpg',
+3454:     altered: 'chapter-2/level-8/altered.jpg',
+3455:   },
+3456: 
+3457:   differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}',
+3458:   totalDifferences: 5,
+3459: };
+3460: 
+3461: // ===== FILE: src/data/levels/chapter-2/level-9.js =====
+3462: export default {
+3463:   id: 'chapter-2/level-9',
+3464:   name: '茄子小侦探',
+3465:   difficulty: 3,
+3466:   timeLimit: 60,
+3467:   hintCount: 3,
+3468: 
+3469:   images: {
+3470:     original: 'chapter-2/level-9/original.jpg',
+3471:     altered: 'chapter-2/level-9/altered.jpg',
+3472:   },
+3473: 
+3474:   differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}',
+3475:   totalDifferences: 5,
+3476: };
+3477: 
+3478: // ===== FILE: src/data/levels/chapter-3/level-1.js =====
+3479: export default {
+3480:   id: 'chapter-3/level-1',
+3481:   name: '待填写',
+
+===== 第 57 页 / 共 60 页 =====
+3482:   difficulty: 1,
+3483:   timeLimit: 60,
+3484:   hintCount: 1,
+3485: 
+3486:   images: {
+3487:     original: 'chapter-3/level-1/original.jpg',
+3488:     altered: 'chapter-3/level-1/altered.jpg',
+3489:   },
+3490: 
+3491:   differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}',
+3492:   totalDifferences: 5,
+3493: };
+3494: 
+3495: // ===== FILE: src/data/levels/chapter-3/level-10.js =====
+3496: export default {
+3497:   id: 'chapter-3/level-10',
+3498:   name: '待填写',
+3499:   difficulty: 1,
+3500:   timeLimit: 60,
+3501:   hintCount: 1,
+3502: 
+3503:   images: {
+3504:     original: 'chapter-3/level-10/original.jpg',
+3505:     altered: 'chapter-3/level-10/altered.jpg',
+3506:   },
+3507: 
+3508:   differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}',
+3509:   totalDifferences: 5,
+3510: };
+3511: 
+3512: // ===== FILE: src/data/levels/chapter-3/level-11.js =====
+3513: export default {
+3514:   id: 'chapter-3/level-11',
+3515:   name: '待填写',
+3516:   difficulty: 1,
+3517:   timeLimit: 60,
+3518:   hintCount: 1,
+3519: 
+3520:   images: {
+3521:     original: 'chapter-3/level-11/original.jpg',
+3522:     altered: 'chapter-3/level-11/altered.jpg',
+3523:   },
+3524: 
+3525:   differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}',
+3526:   totalDifferences: 5,
+3527: };
+3528: 
+3529: // ===== FILE: src/data/levels/chapter-3/level-12.js =====
+3530: export default {
+3531:   id: 'chapter-3/level-12',
+
+===== 第 58 页 / 共 60 页 =====
+3532:   name: '礼物在哪儿',
+3533:   difficulty: 3,
+3534:   timeLimit: 60,
+3535:   hintCount: 1,
+3536: 
+3537:   images: {
+3538:     original: 'chapter-3/level-12/original.jpg',
+3539:     altered: 'chapter-3/level-12/altered.jpg',
+3540:   },
+3541: 
+3542:   differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}',
+3543:   totalDifferences: 5,
+3544: };
+3545: 
+3546: // ===== FILE: src/data/levels/chapter-3/level-2.js =====
+3547: export default {
+3548:   id: 'chapter-3/level-2',
+3549:   name: '待填写',
+3550:   difficulty: 1,
+3551:   timeLimit: 60,
+3552:   hintCount: 1,
+3553: 
+3554:   images: {
+3555:     original: 'chapter-3/level-2/original.jpg',
+3556:     altered: 'chapter-3/level-2/altered.jpg',
+3557:   },
+3558: 
+3559:   differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}',
+3560:   totalDifferences: 5,
+3561: };
+3562: 
+3563: // ===== FILE: src/data/levels/chapter-3/level-3.js =====
+3564: export default {
+3565:   id: 'chapter-3/level-3',
+3566:   name: '待填写',
+3567:   difficulty: 1,
+3568:   timeLimit: 60,
+3569:   hintCount: 1,
+3570: 
+3571:   images: {
+3572:     original: 'chapter-3/level-3/original.jpg',
+3573:     altered: 'chapter-3/level-3/altered.jpg',
+3574:   },
+3575: 
+3576:   differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}',
+3577:   totalDifferences: 5,
+3578: };
+3579: 
+3580: // ===== FILE: src/data/levels/chapter-3/level-4.js =====
+3581: export default {
+
+===== 第 59 页 / 共 60 页 =====
+3582:   id: 'chapter-3/level-4',
+3583:   name: '待填写',
+3584:   difficulty: 1,
+3585:   timeLimit: 60,
+3586:   hintCount: 1,
+3587: 
+3588:   images: {
+3589:     original: 'chapter-3/level-4/original.jpg',
+3590:     altered: 'chapter-3/level-4/altered.jpg',
+3591:   },
+3592: 
+3593:   differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}',
+3594:   totalDifferences: 5,
+3595: };
+3596: 
+3597: // ===== FILE: src/data/levels/chapter-3/level-5.js =====
+3598: export default {
+3599:   id: 'chapter-3/level-5',
+3600:   name: '待填写',
+3601:   difficulty: 1,
+3602:   timeLimit: 60,
+3603:   hintCount: 1,
+3604: 
+3605:   images: {
+3606:     original: 'chapter-3/level-5/original.jpg',
+3607:     altered: 'chapter-3/level-5/altered.jpg',
+3608:   },
+3609: 
+3610:   differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}',
+3611:   totalDifferences: 5,
+3612: };
+3613: 
+3614: // ===== FILE: src/data/levels/chapter-3/level-6.js =====
+3615: export default {
+3616:   id: 'chapter-3/level-6',
+3617:   name: '待填写',
+3618:   difficulty: 1,
+3619:   timeLimit: 60,
+3620:   hintCount: 1,
+3621: 
+3622:   images: {
+3623:     original: 'chapter-3/level-6/original.jpg',
+3624:     altered: 'chapter-3/level-6/altered.jpg',
+3625:   },
+3626: 
+3627:   differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}',
+3628:   totalDifferences: 5,
+3629: };
+3630: 
+3631: // ===== FILE: src/data/levels/chapter-3/level-7.js =====
+
+===== 第 60 页 / 共 60 页 =====
+3632: export default {
+3633:   id: 'chapter-3/level-7',
+3634:   name: '待填写',
+3635:   difficulty: 1,
+3636:   timeLimit: 60,
+3637:   hintCount: 1,
+3638: 
+3639:   images: {
+3640:     original: 'chapter-3/level-7/original.jpg',
+3641:     altered: 'chapter-3/level-7/altered.jpg',
+3642:   },
+3643: 
+3644:   differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}',
+3645:   totalDifferences: 5,
+3646: };
+3647: 
+3648: // ===== FILE: src/data/levels/chapter-3/level-8.js =====
+3649: export default {
+3650:   id: 'chapter-3/level-8',
+3651:   name: '待填写',
+3652:   difficulty: 1,
+3653:   timeLimit: 60,
+3654:   hintCount: 1,
+3655: 
+3656:   images: {
+3657:     original: 'chapter-3/level-8/original.jpg',
+3658:     altered: 'chapter-3/level-8/altered.jpg',
+3659:   },
+3660: 
+3661:   differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}',
+3662:   totalDifferences: 5,
+3663: };
+3664: 
+3665: // ===== FILE: src/data/levels/chapter-3/level-9.js =====
+3666: export default {
+3667:   id: 'chapter-3/level-9',
+3668:   name: '待填写',
+3669:   difficulty: 1,
+3670:   timeLimit: 60,
+3671:   hintCount: 1,
+3672: 
+3673:   images: {
+3674:     original: 'chapter-3/level-9/original.jpg',
+3675:     altered: 'chapter-3/level-9/altered.jpg',
+3676:   },
+3677: 
+3678:   differencesEncrypted: '{"ciphertext":"******","iv":"******","offsetSeed":"******","version":1}',
+3679:   totalDifferences: 5,
+3680: };
+3681: 

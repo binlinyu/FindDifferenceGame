@@ -2,7 +2,7 @@ export default {
   id: 'chapter-2/level-7',
   name: '豌豆射手赛',
   difficulty: 3,
-  timeLimit: 82,
+  timeLimit: 60,
   hintCount: 4,
 
   images: {

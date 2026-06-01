@@ -2,7 +2,7 @@ export default {
   id: 'chapter-1/level-4',
   name: '冬日雪景',
   difficulty: 1,
-  timeLimit: 110,
+  timeLimit: 60,
   hintCount: 3,
 
   images: { original: 'chapter-1/level-4/original.jpg', altered: 'chapter-1/level-4/altered.jpg' },

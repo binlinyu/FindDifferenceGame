@@ -16,10 +16,8 @@ src/
 │   ├── homeScene.js           # 首页关卡选择
 │   ├── gameScene.js           # 游戏主场景
 │   └── resultScene.js         # 结算场景
-├── data/levels/               # 关卡数据（差异坐标已加密）
-├── components/                # 可复用 UI 组件
-├── config/                    # 全局配置与主题
-└── utils/                     # 工具函数
+├── data/levels/               # 关卡数据与注册清单（差异坐标已加密）
+└── config/                    # 全局主题配置
 assets/
 ├── audio/
 └── images/levels/             # 关卡图片资源

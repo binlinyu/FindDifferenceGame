@@ -2,7 +2,7 @@ export default {
   id: 'chapter-2/level-3',
   name: '萝卜大冒险',
   difficulty: 2,
-  timeLimit: 94,
+  timeLimit: 60,
   hintCount: 4,
 
   images: {

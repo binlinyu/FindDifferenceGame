@@ -2,7 +2,7 @@ export default {
 id: 'chapter-1/level-2',
   name: '夏日海滩',
   difficulty: 1,
-  timeLimit: 120,
+  timeLimit: 60,
   hintCount: 4,
 
   images: {

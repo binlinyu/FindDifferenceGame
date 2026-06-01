@@ -2,7 +2,7 @@ export default {
   id: 'chapter-2/level-6',
   name: '南瓜灯之夜',
   difficulty: 2,
-  timeLimit: 85,
+  timeLimit: 60,
   hintCount: 4,
 
   images: {

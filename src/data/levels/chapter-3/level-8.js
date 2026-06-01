@@ -2,7 +2,7 @@ export default {
   id: 'chapter-3/level-8',
   name: '待填写',
   difficulty: 1,
-  timeLimit: 100,
+  timeLimit: 60,
   hintCount: 1,
 
   images: {

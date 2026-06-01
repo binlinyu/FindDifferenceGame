@@ -257,15 +257,48 @@ const PROGRESS_KEY = 'fd_progress';
  */
 export function getProgress() {
   var p = getStorage(PROGRESS_KEY, {
+    unlockedChapters: {},
     unlockedLevel: {},
     stars: {},
     highScores: {},
     firstScores: {},
     dailyTasks: {},
     oneTimeTasks: {},
+    tickets: {},
   });
+  if (typeof p.unlockedChapters !== 'object') p.unlockedChapters = {};
   if (typeof p.unlockedLevel !== 'object') p.unlockedLevel = {};
+  _ensureUnlockDefaults(p);
+  _ensureTickets(p);
   return p;
+}
+
+function _ensureUnlockDefaults(progress) {
+  progress.unlockedChapters['chapter-1'] = true;
+  progress.unlockedLevel['chapter-1/level-1'] = true;
+}
+
+function _ensureTickets(progress) {
+  if (!progress.tickets || typeof progress.tickets !== 'object') {
+    progress.tickets = {};
+  }
+  progress.tickets.time = Math.max(0, progress.tickets.time || 0);
+  progress.tickets.hint = Math.max(0, progress.tickets.hint || 0);
+}
+
+function _grantTickets(progress, reward) {
+  if (!reward) return;
+  _ensureTickets(progress);
+  progress.tickets.time += Math.max(0, reward.time || 0);
+  progress.tickets.hint += Math.max(0, reward.hint || 0);
+}
+
+export function getTickets() {
+  var p = getProgress();
+  return {
+    time: p.tickets.time,
+    hint: p.tickets.hint,
+  };
 }
 
 var _todayKey = null;
@@ -274,15 +307,16 @@ function _dateKey() {
   return _todayKey;
 }
 
-export function claimDailyTask(taskId) {
+export function claimDailyTask(taskId, reward) {
   var p = getProgress();
   p.dailyTasks = p.dailyTasks || {};
   var key = _dateKey();
   p.dailyTasks[key] = p.dailyTasks[key] || {};
   if (p.dailyTasks[key][taskId]) return { success: false, already: true };
   p.dailyTasks[key][taskId] = true;
+  _grantTickets(p, reward);
   setStorage(PROGRESS_KEY, p);
-  return { success: true };
+  return { success: true, tickets: getTickets() };
 }
 
 export function isDailyTaskDone(taskId) {
@@ -301,13 +335,30 @@ export function isDailyTaskDone(taskId) {
  * @param {string} taskId - 'desktop' | 'subscribe'
  * @returns {{ success: boolean, already: boolean }}
  */
-export function claimOnceTask(taskId) {
+export function claimOnceTask(taskId, reward) {
   var p = getProgress();
   p.oneTimeTasks = p.oneTimeTasks || {};
   if (p.oneTimeTasks[taskId]) return { success: false, already: true };
   p.oneTimeTasks[taskId] = true;
+  _grantTickets(p, reward);
   setStorage(PROGRESS_KEY, p);
-  return { success: true };
+  return { success: true, tickets: getTickets() };
+}
+
+export function consumeTimeTicket() {
+  var p = getProgress();
+  if (p.tickets.time <= 0) return false;
+  p.tickets.time--;
+  setStorage(PROGRESS_KEY, p);
+  return true;
+}
+
+export function consumeHintTicket() {
+  var p = getProgress();
+  if (p.tickets.hint <= 0) return false;
+  p.tickets.hint--;
+  setStorage(PROGRESS_KEY, p);
+  return true;
 }
 
 /**
@@ -339,6 +390,50 @@ export function subscribeMessage() {
   }
 }
 
+export function openSidebar() {
+  if (typeof tt !== 'undefined' && tt.navigateToScene) {
+    tt.navigateToScene({ scene: 'sidebar' });
+  }
+}
+
+export function hasSidebarLaunch() {
+  return !!getStorage('sidebar_launch', false);
+}
+
+function _chapterIdFromLevel(levelId) {
+  return levelId.split('/')[0];
+}
+
+export function isChapterUnlocked(chapterId, progress) {
+  var p = progress || getProgress();
+  return chapterId === 'chapter-1' || !!(p.unlockedChapters && p.unlockedChapters[chapterId]);
+}
+
+export function isLevelUnlocked(levelId, progress) {
+  var p = progress || getProgress();
+  return levelId === 'chapter-1/level-1' || !!(p.unlockedLevel && p.unlockedLevel[levelId]);
+}
+
+export function unlockChapter(chapterId, firstLevelId) {
+  var p = getProgress();
+  p.unlockedChapters = p.unlockedChapters || {};
+  p.unlockedLevel = p.unlockedLevel || {};
+  p.unlockedChapters[chapterId] = true;
+  if (firstLevelId) p.unlockedLevel[firstLevelId] = true;
+  setStorage(PROGRESS_KEY, p);
+  return p;
+}
+
+export function unlockLevel(levelId) {
+  var p = getProgress();
+  p.unlockedChapters = p.unlockedChapters || {};
+  p.unlockedLevel = p.unlockedLevel || {};
+  p.unlockedChapters[_chapterIdFromLevel(levelId)] = true;
+  p.unlockedLevel[levelId] = true;
+  setStorage(PROGRESS_KEY, p);
+  return p;
+}
+
 /**
  * 保存关卡进度。
  * @param {string} levelId       - 关卡 ID，如 'chapter-1/level-5'
@@ -359,25 +454,11 @@ export function saveProgress(levelId, stars, isUnlockNext, nextId) {
   // 解锁下一关
   if (isUnlockNext && nextId) {
     progress.unlockedLevel[nextId] = true;
+    progress.unlockedChapters = progress.unlockedChapters || {};
+    progress.unlockedChapters[_chapterIdFromLevel(nextId)] = true;
   }
 
   setStorage(PROGRESS_KEY, progress);
-}
-
-/**
- * 判断一个关卡是否已解锁。
- * @param {string} levelId - 关卡 ID
- * @returns {boolean}
- */
-export function isLevelUnlocked(levelId) {
-  const progress = getProgress();
-  var list = Object.keys(levels);
-  if (list.length === 0) return false;
-  if (list[0] === levelId) return true;  // 第一关总是解锁
-  var idx = list.indexOf(levelId);
-  if (idx <= 0) return false;
-  var prevId = list[idx - 1];
-  return !!(progress.unlockedLevel || {})[levelId];
 }
 
 export function saveFirstScore(levelId, score) {
@@ -393,4 +474,3 @@ export function saveHighScore(levelId, score) {
   p.highScores[levelId] = Math.max(p.highScores[levelId] || 0, score);
   setStorage(PROGRESS_KEY, p);
 }
-

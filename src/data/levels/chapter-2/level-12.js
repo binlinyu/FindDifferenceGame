@@ -2,7 +2,7 @@ export default {
   id: 'chapter-2/level-12',
   name: '辣椒大挑战',
   difficulty: 3,
-  timeLimit: 67,
+  timeLimit: 60,
   hintCount: 4,
 
   images: {

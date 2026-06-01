@@ -2,7 +2,7 @@ export default {
   id: 'chapter-2/level-10',
   name: '土豆藏宝图',
   difficulty: 3,
-  timeLimit: 73,
+  timeLimit: 60,
   hintCount: 2,
 
   images: {

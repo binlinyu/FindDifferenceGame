@@ -2,7 +2,7 @@ export default {
   id: 'chapter-2/level-5',
   name: '蘑菇躲猫猫',
   difficulty: 2,
-  timeLimit: 88,
+  timeLimit: 60,
   hintCount: 2,
 
   images: {

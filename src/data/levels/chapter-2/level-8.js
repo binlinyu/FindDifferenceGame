@@ -2,7 +2,7 @@ export default {
   id: 'chapter-2/level-8',
   name: '洋葱辣眼睛',
   difficulty: 3,
-  timeLimit: 79,
+  timeLimit: 60,
   hintCount: 4,
 
   images: {

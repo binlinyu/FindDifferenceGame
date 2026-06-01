@@ -2,7 +2,7 @@ export default {
   id: 'chapter-2/level-2',
   name: '黄瓜运动会',
   difficulty: 2,
-  timeLimit: 97,
+  timeLimit: 60,
   hintCount: 4,
 
   images: {

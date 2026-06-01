@@ -55,7 +55,7 @@ template = '''export default {{
     altered: 'chapter-2/level-{n}/altered.jpg',
   }},
 
-  differencesEncrypted: 'PLACEHOLDER',
+  differencesEncrypted: '',
   totalDifferences: {total},
 }};
 '''

@@ -9,75 +9,9 @@ import WorldScene from './scenes/worldScene';
 import GameScene from './scenes/gameScene';
 import ResultScene from './scenes/resultScene';
 
-import { registerLevel } from './core/levelManager';
+import { registerLevels } from './core/levelManager';
 import { startBGM } from './core/platformAPI';
-import l1_1 from './data/levels/chapter-1/level-1';
-import l1_2 from './data/levels/chapter-1/level-2';
-import l1_3 from './data/levels/chapter-1/level-3';
-import l1_4 from './data/levels/chapter-1/level-4';
-import l1_5 from './data/levels/chapter-1/level-5';
-import l1_6 from './data/levels/chapter-1/level-6';
-import l1_7 from './data/levels/chapter-1/level-7';
-import l1_8 from './data/levels/chapter-1/level-8';
-import l1_9 from './data/levels/chapter-1/level-9';
-import l1_10 from './data/levels/chapter-1/level-10';
-import l1_11 from './data/levels/chapter-1/level-11';
-import l1_12 from './data/levels/chapter-1/level-12';
-import l2_1 from './data/levels/chapter-2/level-1';
-import l2_2 from './data/levels/chapter-2/level-2';
-import l2_3 from './data/levels/chapter-2/level-3';
-import l2_4 from './data/levels/chapter-2/level-4';
-import l2_5 from './data/levels/chapter-2/level-5';
-import l2_6 from './data/levels/chapter-2/level-6';
-import l2_7 from './data/levels/chapter-2/level-7';
-import l2_8 from './data/levels/chapter-2/level-8';
-import l2_9 from './data/levels/chapter-2/level-9';
-import l2_10 from './data/levels/chapter-2/level-10';
-import l2_11 from './data/levels/chapter-2/level-11';
-import l2_12 from './data/levels/chapter-2/level-12';
-
-
-// ---- 第一章 萌宠乐园 ----
-import ch1_l1 from './data/levels/chapter-1/level-1';
-import ch1_l2 from './data/levels/chapter-1/level-2';
-import ch1_l3 from './data/levels/chapter-1/level-3';
-import ch1_l4 from './data/levels/chapter-1/level-4';
-import ch1_l5 from './data/levels/chapter-1/level-5';
-import ch1_l6 from './data/levels/chapter-1/level-6';
-import ch1_l7 from './data/levels/chapter-1/level-7';
-import ch1_l8 from './data/levels/chapter-1/level-8';
-import ch1_l9 from './data/levels/chapter-1/level-9';
-import ch1_l10 from './data/levels/chapter-1/level-10';
-import ch1_l11 from './data/levels/chapter-1/level-11';
-import ch1_l12 from './data/levels/chapter-1/level-12';
-
-// ---- 第二章 蔬菜小镇 ----
-import ch2_l1 from './data/levels/chapter-2/level-1';
-import ch2_l2 from './data/levels/chapter-2/level-2';
-import ch2_l3 from './data/levels/chapter-2/level-3';
-import ch2_l4 from './data/levels/chapter-2/level-4';
-import ch2_l5 from './data/levels/chapter-2/level-5';
-import ch2_l6 from './data/levels/chapter-2/level-6';
-import ch2_l7 from './data/levels/chapter-2/level-7';
-import ch2_l8 from './data/levels/chapter-2/level-8';
-import ch2_l9 from './data/levels/chapter-2/level-9';
-import ch2_l10 from './data/levels/chapter-2/level-10';
-import ch2_l11 from './data/levels/chapter-2/level-11';
-import ch2_l12 from './data/levels/chapter-2/level-12';
-
-// ---- 第三章 妙趣小镇 ----
-import ch3_l1 from './data/levels/chapter-3/level-1';
-import ch3_l2 from './data/levels/chapter-3/level-2';
-import ch3_l3 from './data/levels/chapter-3/level-3';
-import ch3_l4 from './data/levels/chapter-3/level-4';
-import ch3_l5 from './data/levels/chapter-3/level-5';
-import ch3_l6 from './data/levels/chapter-3/level-6';
-import ch3_l7 from './data/levels/chapter-3/level-7';
-import ch3_l8 from './data/levels/chapter-3/level-8';
-import ch3_l9 from './data/levels/chapter-3/level-9';
-import ch3_l10 from './data/levels/chapter-3/level-10';
-import ch3_l11 from './data/levels/chapter-3/level-11';
-import ch3_l12 from './data/levels/chapter-3/level-12';
+import { LEVELS } from './data/levels/index';
 
 
 
@@ -85,43 +19,7 @@ import ch3_l12 from './data/levels/chapter-3/level-12';
 // 写入 GameGlobal，所有场景通过 theme.js 的 sw()/sh()/baseEdge() 读取
 
 
-registerLevel('chapter-1/level-1', l1_1);
-registerLevel('chapter-1/level-2', l1_2);
-registerLevel('chapter-1/level-3', l1_3);
-registerLevel('chapter-1/level-4', l1_4);
-registerLevel('chapter-1/level-5', l1_5);
-registerLevel('chapter-1/level-6', l1_6);
-registerLevel('chapter-1/level-7', l1_7);
-registerLevel('chapter-1/level-8', l1_8);
-registerLevel('chapter-1/level-9', l1_9);
-registerLevel('chapter-1/level-10', l1_10);
-registerLevel('chapter-1/level-11', l1_11);
-registerLevel('chapter-1/level-12', l1_12);
-registerLevel('chapter-2/level-1', l2_1);
-registerLevel('chapter-2/level-2', l2_2);
-registerLevel('chapter-2/level-3', l2_3);
-registerLevel('chapter-2/level-4', l2_4);
-registerLevel('chapter-2/level-5', l2_5);
-registerLevel('chapter-2/level-6', l2_6);
-registerLevel('chapter-2/level-7', l2_7);
-registerLevel('chapter-2/level-8', l2_8);
-registerLevel('chapter-2/level-9', l2_9);
-registerLevel('chapter-2/level-10', l2_10);
-registerLevel('chapter-2/level-11', l2_11);
-registerLevel('chapter-2/level-12', l2_12);
-
-registerLevel('chapter-3/level-1', ch3_l1);
-registerLevel('chapter-3/level-2', ch3_l2);
-registerLevel('chapter-3/level-3', ch3_l3);
-registerLevel('chapter-3/level-4', ch3_l4);
-registerLevel('chapter-3/level-5', ch3_l5);
-registerLevel('chapter-3/level-6', ch3_l6);
-registerLevel('chapter-3/level-7', ch3_l7);
-registerLevel('chapter-3/level-8', ch3_l8);
-registerLevel('chapter-3/level-9', ch3_l9);
-registerLevel('chapter-3/level-10', ch3_l10);
-registerLevel('chapter-3/level-11', ch3_l11);
-registerLevel('chapter-3/level-12', ch3_l12);
+registerLevels(LEVELS);
 let ctx = null;
 
 // ---- 主类 ----

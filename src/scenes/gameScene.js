@@ -2,11 +2,10 @@
  * 游戏主场景
  */
 
-import { baseEdge, sw, sh, clamp, guard, C, drawBgPaws } from '../config/theme';
-import { getLevel } from '../core/levelManager';
-import { loadLevelData, findHit, isAllFound } from '../core/validator';
-import { showRewardVideoAd, vibrateShort, vibrateLong, saveProgress, saveFirstScore, playHitSound, playMissSound, playCompleteSound, playTimeUpSound, isBgmOn, toggleBgm } from '../core/platformAPI';
-// HINT_COOLDOWN removed — hint has no limits now
+import { baseEdge, sw, sh, clamp, C, drawBgPaws } from '../config/theme';
+import { getLevel, getNextLevelId } from '../core/levelManager';
+import { loadLevelData, unloadLevel, findHit, isAllFound } from '../core/validator';
+import { showRewardVideoAd, vibrateShort, vibrateLong, saveProgress, saveFirstScore, playHitSound, playMissSound, playCompleteSound, playTimeUpSound, isBgmOn, toggleBgm, getTickets, consumeTimeTicket, consumeHintTicket } from '../core/platformAPI';
 
 var IMG_W = 375, IMG_H = 300;
 var sysInfo = null;
@@ -14,7 +13,7 @@ var menuLayout = null;
 
 export default class GameScene {
   constructor(params) {
-    this.levelId = params.levelId || 'level-001';
+    this.levelId = params.levelId || 'chapter-1/level-1';
     this.levelNum = params.levelNum || 1;
     this.levelData = null;
     this.differences = null;
@@ -29,6 +28,7 @@ export default class GameScene {
     this._comboCount = 0;
     this._lastHit = false;
     this._comboAnim = -1;
+    this._comboHudStart = 0;
 
     this.imgOriginal = null; this.imgAltered = null;
     this._imgW = null; this._imgH = null;  // 图片加载后才赋值，避免提前用错误尺寸反归一化
@@ -36,10 +36,12 @@ export default class GameScene {
 
     this.hintHighlightId = -1; this.hintHighlightEnd = 0;
     this._victoryCountdown = 0;
+    this._timerFrozen = false;
     this._particles = [];
     this._flashStart = -1;
 
     this._btns = [];
+    this._tickets = { time: 0, hint: 0 };
     this._backBounds = null;
     this._onTouch = this._onTouch.bind(this);
     this._startTime = 0; this._lastFrame = 0;
@@ -61,7 +63,10 @@ export default class GameScene {
 
     this.totalTime = this.levelData.timeLimit; this.timeLeft = this.totalTime;
     this.totalClicks = 0; this._comboCount = 0; this._comboAnim = -1;
+    this._comboHudStart = 0;
     this._lastHit = true;
+    this._timerFrozen = false;
+    this._tickets = getTickets();
 
     this._loadImages();
     this._computeLayout();
@@ -73,25 +78,32 @@ export default class GameScene {
   // ★ 将百分比坐标（0-10000）反归一化为实际图片像素坐标
   _denormalizeDiffs() {
     if (!this.differences) return;
-    var iw = this._imgW, ih = this._imgH, scale = 10000;
-    var result = [];
-    for (var i = 0; i < this.differences.length; i++) {
-      var d = this.differences[i];
-      var r = { id: d.id, type: d.type };
-      if (d.type === 'circle' && d.center) {
-        r.center = { x: d.center.x / scale * iw, y: d.center.y / scale * ih };
-        r.radius = d.radius / scale * Math.min(iw, ih);
-      } else if (d.type === 'polygon' && d.vertices) {
-        r.vertices = [];
-        for (var j = 0; j < d.vertices.length; j++) {
-          r.vertices.push({ x: d.vertices[j].x / scale * iw, y: d.vertices[j].y / scale * ih });
+    var imageWidth = this._imgW;
+    var imageHeight = this._imgH;
+    var coordScale = 10000;
+    var normalizedDiffs = [];
+    for (var diffIndex = 0; diffIndex < this.differences.length; diffIndex++) {
+      var sourceDiff = this.differences[diffIndex];
+      var normalizedDiff = { id: sourceDiff.id, type: sourceDiff.type };
+      if (sourceDiff.type === 'circle' && sourceDiff.center) {
+        normalizedDiff.center = {
+          x: sourceDiff.center.x / coordScale * imageWidth,
+          y: sourceDiff.center.y / coordScale * imageHeight,
+        };
+        normalizedDiff.radius = sourceDiff.radius / coordScale * Math.min(imageWidth, imageHeight);
+      } else if (sourceDiff.type === 'polygon' && sourceDiff.vertices) {
+        normalizedDiff.vertices = [];
+        for (var vertexIndex = 0; vertexIndex < sourceDiff.vertices.length; vertexIndex++) {
+          normalizedDiff.vertices.push({
+            x: sourceDiff.vertices[vertexIndex].x / coordScale * imageWidth,
+            y: sourceDiff.vertices[vertexIndex].y / coordScale * imageHeight,
+          });
         }
       }
-      result.push(r);
+      normalizedDiffs.push(normalizedDiff);
     }
-    this.differences = result;
+    this.differences = normalizedDiffs;
     this._diffsNormalized = true;
-    if (result.length > 0) console.log('[diffs] denormalized, first center: x=' + Math.round((result[0].vertices?result[0].vertices[0].x+result[0].vertices[2].x:result[0].center.x*2)/2) + ' y=' + Math.round((result[0].vertices?result[0].vertices[0].y+result[0].vertices[2].y:result[0].center.y*2)/2));
   }
 
   _denormalizeIfReady() {
@@ -102,25 +114,57 @@ export default class GameScene {
 
   update() {
     if (!this._ready || this.isEnded) return;
-    var now = Date.now(), dt = (now - this._lastFrame) / 1000;
+    var now = Date.now();
+    var deltaSeconds = (now - this._lastFrame) / 1000;
     this._lastFrame = now;
-    this.timeLeft = Math.max(0, this.totalTime - (now - this._startTime) / 1000);
-    if (this.timeLeft <= 0) { this._endGame(false); return; }
-    for (var hi = this.hitHearts.length - 1; hi >= 0; hi--) { var h = this.hitHearts[hi]; h.age += dt * 1000; h.scale = Math.min(1, h.age / 400); }
-    for (var mi = this.missHearts.length - 1; mi >= 0; mi--) { var m = this.missHearts[mi]; m.age += dt * 1000; if (m.phase === 'full' && m.age >= 100) { m.phase = 'split'; m.age = 0; } if (m.phase === 'split') { m.splitX += 80 * dt; m.alpha = Math.max(0, 1 - m.age / 200); if (m.age >= 200) this.missHearts.splice(mi, 1); } }
-    if (this._comboAnim >= 0) { this._comboAnim += dt * 1000; if (this._comboAnim > 200) this._comboAnim = -1; }
+    if (!this._timerFrozen) {
+      this.timeLeft = Math.max(0, this.totalTime - (now - this._startTime) / 1000);
+      if (this.timeLeft <= 0) { this._endGame(false); return; }
+    }
+    this._updateHitHearts(deltaSeconds);
+    this._updateMissHearts(deltaSeconds);
+    if (this._comboAnim >= 0) {
+      this._comboAnim += deltaSeconds * 1000;
+      if (this._comboAnim > 200) this._comboAnim = -1;
+    }
     if (this.hintHighlightId >= 0 && now >= this.hintHighlightEnd) this.hintHighlightId = -1;
     if (this.timeLeft <= 10 && this.timeLeft > 0 && this._flashStart < 0) this._flashStart = now;
     if (this.timeLeft > 10) this._flashStart = -1;
     if (this._victoryCountdown > 0) {
-      this._victoryCountdown -= dt * 1000;
-      for (var pi = this._particles.length - 1; pi >= 0; pi--) {
-        var pt = this._particles[pi];
-        pt.x += pt.vx; pt.vy += 0.08; pt.y += pt.vy;
-        pt.rot += pt.vr;
-        if (pt.y > sh() + 40) this._particles.splice(pi, 1);
+      this._victoryCountdown -= deltaSeconds * 1000;
+      for (var particleIndex = this._particles.length - 1; particleIndex >= 0; particleIndex--) {
+        var particle = this._particles[particleIndex];
+        particle.x += particle.vx;
+        particle.vy += 0.08;
+        particle.y += particle.vy;
+        particle.rot += particle.vr;
+        if (particle.y > sh() + 40) this._particles.splice(particleIndex, 1);
       }
       if (this._victoryCountdown <= 0) this._endGame(true);
+    }
+  }
+
+  _updateHitHearts(deltaSeconds) {
+    for (var heartIndex = this.hitHearts.length - 1; heartIndex >= 0; heartIndex--) {
+      var heart = this.hitHearts[heartIndex];
+      heart.age += deltaSeconds * 1000;
+      heart.scale = Math.min(1, heart.age / 400);
+    }
+  }
+
+  _updateMissHearts(deltaSeconds) {
+    for (var heartIndex = this.missHearts.length - 1; heartIndex >= 0; heartIndex--) {
+      var heart = this.missHearts[heartIndex];
+      heart.age += deltaSeconds * 1000;
+      if (heart.phase === 'full' && heart.age >= 100) {
+        heart.phase = 'split';
+        heart.age = 0;
+      }
+      if (heart.phase === 'split') {
+        heart.splitX += 80 * deltaSeconds;
+        heart.alpha = Math.max(0, 1 - heart.age / 200);
+        if (heart.age >= 200) this.missHearts.splice(heartIndex, 1);
+      }
     }
   }
 
@@ -137,6 +181,7 @@ export default class GameScene {
     try { this._renderMarkers(ctx); } catch(e) {}
     this._renderHearts(ctx);
     this._renderHeartProgress(ctx);
+    this._renderComboHud(ctx);
     if (this._victoryCountdown > 0) {
       var p = Math.max(0, 1 - this._victoryCountdown / 2000);  // 0→1
       // 撒花
@@ -181,41 +226,65 @@ export default class GameScene {
     if (this.isEnded) this._renderEnd(ctx);
   }
 
-  destroy() { tt.offTouchStart(this._onTouch); }
+  destroy() {
+    tt.offTouchStart(this._onTouch);
+    if (this.levelData) unloadLevel(this.levelData.id);
+  }
 
   _loadImages() {
     var origRel = this.levelData.images && this.levelData.images.original;
     var altRel = this.levelData.images && this.levelData.images.altered;
-    if (!origRel || !altRel) { this._genPlaceholders(); return; }
+    if (!origRel || !altRel) {
+      console.error('[gameScene] level image config missing:', this.levelId);
+      return;
+    }
     var P = 'assets/images/levels/', hasFailed = false, self = this;
     var origSrc = origRel.indexOf('assets/') === 0 ? origRel : P + origRel;
     var altSrc = altRel.indexOf('assets/') === 0 ? altRel : P + altRel;
-    function fallback() { if (hasFailed) return; hasFailed = true; self._genPlaceholders(); }
+    function fail(src) {
+      if (hasFailed) return;
+      hasFailed = true;
+      console.error('[gameScene] image load failed:', src);
+    }
     function updateCoord() { if (self._imgW && self._imgH) { self._computeLayout(); self._denormalizeIfReady(); } }
-    try { var oi = tt.createImage(); oi.onload = function() { if (!hasFailed) { self.imgOriginal = oi; self._imgW = oi.width; self._imgH = oi.height; updateCoord(); } }; oi.onerror = fallback; oi.src = origSrc; } catch(e) { fallback(); }
-    try { var ai = tt.createImage(); ai.onload = function() { if (!hasFailed) { self.imgAltered = ai; if (!self._imgW) { self._imgW = ai.width; self._imgH = ai.height; updateCoord(); } } }; ai.onerror = fallback; ai.src = altSrc; } catch(e) { fallback(); }
-    setTimeout(function() { if (!hasFailed && (!self.imgOriginal || !self.imgAltered)) fallback(); }, 1000);
-  }
-
-  _genPlaceholders() {
-    var self = this;
     try {
-      var oc = tt.createCanvas(); oc.width = IMG_W; oc.height = IMG_H; var octx = oc.getContext('2d'); self._drawScene(octx);
-      var ac = tt.createCanvas(); ac.width = IMG_W; ac.height = IMG_H; var actx = ac.getContext('2d'); actx.drawImage(oc, 0, 0); self._applyDiffs(actx);
-      self.imgOriginal = oc; self.imgAltered = ac;
-    } catch(e) { var fc = tt.createCanvas(); fc.width = IMG_W; fc.height = IMG_H; var fctx = fc.getContext('2d'); fctx.fillStyle = '#252830'; fctx.fillRect(0,0,IMG_W,IMG_H); self.imgOriginal = fc; self.imgAltered = fc; }
-  }
+      var originalImage = tt.createImage();
+      originalImage.onload = function() {
+        if (hasFailed) return;
+        self.imgOriginal = originalImage;
+        self._imgW = originalImage.width;
+        self._imgH = originalImage.height;
+        updateCoord();
+      };
+      originalImage.onerror = function() { fail(origSrc); };
+      originalImage.src = origSrc;
+    } catch(e) {
+      fail(origSrc);
+    }
 
-  _drawScene(ctx) {
-    var gw = IMG_W, gh = IMG_H;
-    var sky = ctx.createLinearGradient(0,0,0,guard(gh*0.55)); sky.addColorStop(0,'#4A90D9'); sky.addColorStop(1,'#B3D9FF'); ctx.fillStyle = sky; ctx.fillRect(0,0,gw,gh);
-    ctx.fillStyle = '#FFD93D'; ctx.beginPath(); ctx.arc(320,70,35,0,Math.PI*2); ctx.fill();
-    ctx.fillStyle = '#FFF'; [[60,60,1],[180,40,0.7],[250,90,0.85]].forEach(function(c){ctx.beginPath();ctx.arc(c[0],c[1],18*c[2],0,Math.PI*2);ctx.arc(c[0]+22*c[2],c[1]-5*c[2],14*c[2],0,Math.PI*2);ctx.arc(c[0]+40*c[2],c[1],18*c[2],0,Math.PI*2);ctx.fill();});
-    ctx.fillStyle = '#6B8E6B'; ctx.beginPath(); ctx.moveTo(0,350); ctx.lineTo(60,280); ctx.lineTo(140,330); ctx.lineTo(200,260); ctx.lineTo(280,310); ctx.lineTo(340,270); ctx.lineTo(gw,300); ctx.lineTo(gw,400); ctx.lineTo(0,400); ctx.closePath(); ctx.fill();
-    ctx.fillStyle = '#7EC850'; ctx.fillRect(0,370,gw,gh-370);
-  }
+    try {
+      var alteredImage = tt.createImage();
+      alteredImage.onload = function() {
+        if (hasFailed) return;
+        self.imgAltered = alteredImage;
+        if (!self._imgW) {
+          self._imgW = alteredImage.width;
+          self._imgH = alteredImage.height;
+          updateCoord();
+        }
+      };
+      alteredImage.onerror = function() { fail(altSrc); };
+      alteredImage.src = altSrc;
+    } catch(e) {
+      fail(altSrc);
+    }
 
-  _applyDiffs(ctx) { if (!this.differences) return; for (var i = 0; i < this.differences.length; i++) { var d = this.differences[i]; if (d.type !== 'circle') continue; var cx = d.center.x, cy = d.center.y, r = d.radius; ctx.fillStyle = 'hsl('+(d.id*70%360)+',70%,55%)'; ctx.beginPath(); ctx.arc(cx,cy,r,0,Math.PI*2); ctx.fill(); ctx.strokeStyle = '#FFF'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(cx-r*0.6,cy-r*0.6); ctx.lineTo(cx+r*0.6,cy+r*0.6); ctx.moveTo(cx+r*0.6,cy-r*0.6); ctx.lineTo(cx-r*0.6,cy+r*0.6); ctx.stroke(); } }
+    setTimeout(function() {
+      if (!hasFailed && (!self.imgOriginal || !self.imgAltered)) {
+        fail(self.imgOriginal ? altSrc : origSrc);
+      }
+    }, 1000);
+  }
 
   _computeLayout() {
     var W = sw(), H = sh(), safe = sysInfo.safeArea || {};
@@ -269,9 +338,9 @@ export default class GameScene {
         var pulse = 0.5 + 0.5 * Math.sin(Date.now() / 150);
         ctx.strokeStyle = 'rgba(253,203,110,' + (0.4 + pulse * 0.6) + ')'; ctx.lineWidth = 4;
         if (hd.type === 'circle' && hd.center) {
-          var r2 = hd.radius * sc + 10;
-          ctx.beginPath(); ctx.arc(L.top.ox + hd.center.x * sc, L.top.oy + hd.center.y * sc, r2, 0, Math.PI * 2); ctx.stroke();
-          ctx.beginPath(); ctx.arc(L.bottom.ox + hd.center.x * sc, L.bottom.oy + hd.center.y * sc, r2, 0, Math.PI * 2); ctx.stroke();
+          var hintRadius = hd.radius * sc + 10;
+          ctx.beginPath(); ctx.arc(L.top.ox + hd.center.x * sc, L.top.oy + hd.center.y * sc, hintRadius, 0, Math.PI * 2); ctx.stroke();
+          ctx.beginPath(); ctx.arc(L.bottom.ox + hd.center.x * sc, L.bottom.oy + hd.center.y * sc, hintRadius, 0, Math.PI * 2); ctx.stroke();
         } else if (hd.type === 'polygon' && hd.vertices) {
           function drawPoly(vs, ox, oy) { ctx.beginPath(); ctx.moveTo(ox + vs[0].x * sc, oy + vs[0].y * sc); for (var vi2 = 1; vi2 < vs.length; vi2++) ctx.lineTo(ox + vs[vi2].x * sc, oy + vs[vi2].y * sc); ctx.closePath(); ctx.stroke(); }
           drawPoly(hd.vertices, L.top.ox, L.top.oy);
@@ -356,7 +425,7 @@ export default class GameScene {
     // ⏱ 计时（2/4）
     var timerX = barX + barW * 3 / 8;
     var min = Math.floor(this.timeLeft / 60), sec = Math.floor(this.timeLeft % 60);
-    var timeStr = '⏱ ' + min + ':' + (sec < 10 ? '0' : '') + sec;
+    var timeStr = '⏱+ ' + min + ':' + (sec < 10 ? '0' : '') + sec;
     var timerColor = this.timeLeft <= 10 ? '#E8735A' : '#5D4037';
     var flashElapsed = this._flashStart > 0 ? Date.now() - this._flashStart : 9999;
     var isBlinking = flashElapsed < 3000 && this.timeLeft <= 10;
@@ -364,6 +433,11 @@ export default class GameScene {
       ctx.fillStyle = isBlinking ? '#E8735A' : timerColor;
       ctx.font = 'bold ' + fsData + 'px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillText(timeStr, timerX, cy);
+      if (this._tickets.time > 0) {
+        ctx.fillStyle = '#E8735A';
+        ctx.font = 'bold 10px Arial';
+        ctx.fillText('x' + this._tickets.time, timerX + 36, cy - 11);
+      }
     }
     this._timerBounds = { cx: timerX, cy: cy, r: 40 };
 
@@ -371,6 +445,12 @@ export default class GameScene {
     var hintR = 20, hintCX = barX + barW * 5 / 8, hintCY = cy;
     ctx.fillStyle = '#A0887A'; ctx.font = '22px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText('💡', hintCX, hintCY + 1);
+    if (this._tickets.hint > 0) {
+      ctx.fillStyle = '#E8735A';
+      ctx.font = 'bold 10px Arial';
+      ctx.textAlign = 'center';
+      ctx.fillText('x' + this._tickets.hint, hintCX + 18, hintCY - 11);
+    }
 
     // 🔊 音效（4/4）
     var soundR = 16, soundCX = barX + barW * 7 / 8, soundCY = cy;
@@ -378,16 +458,6 @@ export default class GameScene {
     ctx.beginPath(); ctx.arc(soundCX, soundCY, soundR, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = '#5D4037'; ctx.font = '18px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText(isBgmOn() ? '🔊' : '🔇', soundCX, soundCY + 1);
-
-    // 连击气泡
-    if (this._comboCount >= 2) {
-      var bubCX = hintCX, bubCY = barTop - 18, bubW = 36, bubH = 22, bubR2 = 11, bubS = 1;
-      if (this._comboAnim >= 0 && this._comboAnim < 200) { var t2 = this._comboAnim / 200; bubS = 1 + Math.sin(t2 * Math.PI) * 0.25; }
-      ctx.save(); ctx.translate(bubCX, bubCY); ctx.scale(bubS, bubS); ctx.translate(-bubCX, -bubCY);
-      ctx.fillStyle = '#F5A623'; ctx.beginPath(); ctx.arc(bubCX - bubW/2 + bubR2, bubCY, bubR2, 0, Math.PI*2); ctx.fill(); ctx.arc(bubCX + bubW/2 - bubR2, bubCY, bubR2, 0, Math.PI*2); ctx.fill();
-      ctx.fillRect(bubCX - bubW/2 + bubR2, bubCY - bubR2, bubW - bubR2*2, bubH); ctx.fillRect(bubCX - bubW/2, bubCY, bubW, bubR2);
-      ctx.fillStyle = '#FFFFFF'; ctx.font = 'bold 11px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('×' + this._comboCount, bubCX, bubCY); ctx.restore();
-    }
 
     this._btns = [
       { id: 'back', cx: backX + 8, cy: cy, r: 18 },
@@ -397,30 +467,112 @@ export default class GameScene {
     ];
   }
 
+  _renderComboHud(ctx) {
+    if (!this.layout || this._comboCount < 2 || this._comboHudStart <= 0) return;
+    var elapsed = Date.now() - this._comboHudStart;
+    if (elapsed > 800) return;
+    var centerX = this.layout.imgAreaX + this.layout.imgAreaW * 0.72;
+    var centerY = this.layout.top.oy + this.layout.displayH + 12 - Math.min(1, elapsed / 800) * 6;
+    var alpha = elapsed < 500 ? 1 : Math.max(0, 1 - (elapsed - 500) / 300);
+    this._renderComboBubble(ctx, centerX, centerY, alpha);
+  }
+
+  _renderComboBubble(ctx, centerX, centerY, alpha) {
+    var bubbleW = 72;
+    var bubbleH = 26;
+    var bubbleRadius = 13;
+    var bubbleScale = 1;
+    if (this._comboAnim >= 0 && this._comboAnim < 200) {
+      var animProgress = this._comboAnim / 200;
+      bubbleScale = 1 + Math.sin(animProgress * Math.PI) * 0.18;
+    }
+
+    ctx.save();
+    ctx.globalAlpha = alpha == null ? 1 : alpha;
+    ctx.translate(centerX, centerY);
+    ctx.scale(bubbleScale, bubbleScale);
+    ctx.translate(-centerX, -centerY);
+    ctx.fillStyle = '#F5A623';
+    ctx.beginPath();
+    ctx.arc(centerX - bubbleW / 2 + bubbleRadius, centerY, bubbleRadius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(centerX + bubbleW / 2 - bubbleRadius, centerY, bubbleRadius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillRect(centerX - bubbleW / 2 + bubbleRadius, centerY - bubbleRadius, bubbleW - bubbleRadius * 2, bubbleH);
+    ctx.fillRect(centerX - bubbleW / 2, centerY, bubbleW, bubbleRadius);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = 'bold 13px Arial';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('连中 x' + this._comboCount, centerX, centerY);
+    ctx.restore();
+  }
+
   _renderEnd(ctx) {
     var W = sw(), H = sh(), B = baseEdge(), won = this.foundSet.size >= this.levelData.totalDifferences;
     if (!won) { ctx.fillStyle = 'rgba(200,140,80,0.3)'; ctx.fillRect(0, 0, W, H); }
     ctx.fillStyle = 'rgba(80,50,30,0.65)'; ctx.fillRect(0, 0, W, H);
-    ctx.fillStyle = won ? C.success : C.primary; ctx.font = 'bold ' + clamp(Math.round(B * 0.07), 22, 36) + 'px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = won ? C.success : C.primary;
+    ctx.font = 'bold ' + clamp(Math.round(B * 0.07), 22, 36) + 'px Arial';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
     ctx.fillText(won ? '恭喜过关！' : '时间到！', W / 2, H / 2 - 20);
-    ctx.fillStyle = '#FFFFFF'; ctx.font = clamp(Math.round(B * 0.035), 13, 18) + 'px Arial';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = clamp(Math.round(B * 0.035), 13, 18) + 'px Arial';
     ctx.fillText('找到 ' + this.foundSet.size + '/' + this.levelData.totalDifferences + ' 处差异', W / 2, H / 2 + 15);
-    if (!this._endTimer) { var self = this; this._endTimer = setTimeout(function() { GameGlobal.main.switchTo('result', { levelId: self.levelId, levelNum: self.levelNum, won: won, stars: self._stars, score: self._score, found: self.foundSet.size, total: self.levelData.totalDifferences, timeUsed: self._finalTimeUsed, timeLimit: self.levelData.timeLimit, accuracy: self._accuracy, hintUsed: self._hintUsedCount, addTime: self._addTimeCount, speedScore: self._speedScore, hitScore: self._hitScore, bonusScore: self._bonusScore }); }, 1500); }
+    if (!this._endTimer) this._scheduleResultScene(won);
+  }
+
+  _scheduleResultScene(won) {
+    var self = this;
+    this._endTimer = setTimeout(function() {
+      GameGlobal.main.switchTo('result', {
+        levelId: self.levelId,
+        levelNum: self.levelNum,
+        won: won,
+        stars: self._stars,
+        score: self._score,
+        found: self.foundSet.size,
+        total: self.levelData.totalDifferences,
+        timeUsed: self._finalTimeUsed,
+        timeLimit: self.levelData.timeLimit,
+        accuracy: self._accuracy,
+        hintUsed: self._hintUsedCount,
+        addTime: self._addTimeCount,
+        speedScore: self._speedScore,
+        hitScore: self._hitScore,
+        bonusScore: self._bonusScore,
+      });
+    }, 1500);
   }
 
   _endGame(won) {
-    if (this.isEnded) return; this.isEnded = true; tt.offTouchStart(this._onTouch);
+    if (this.isEnded) return;
+    this.isEnded = true;
+    tt.offTouchStart(this._onTouch);
     this._finalTimeUsed = this.totalTime - Math.floor(this.timeLeft);
+    if (!won) {
+      this._score = 0;
+      this._stars = 0;
+      this._speedScore = 0;
+      this._hitScore = 0;
+      this._bonusScore = 0;
+      this._accuracy = 0;
+      playTimeUpSound();
+      saveProgress(this.levelId, 0, false, null);
+      return;
+    }
 
     // ── 速度分 (40) ──
-    var timeRatio = this.timeLeft / this.totalTime;
+    var originalTimeLimit = this.levelData.timeLimit;
+    var originalTimeLeft = Math.max(0, originalTimeLimit - this._finalTimeUsed);
+    var timeRatio = originalTimeLimit > 0 ? originalTimeLeft / originalTimeLimit : 0;
     var speedScore = 0;
-    if (won) {
-      if (timeRatio >= 0.7) speedScore = 40;
-      else if (timeRatio >= 0.5) speedScore = 30;
-      else if (timeRatio >= 0.3) speedScore = 20;
-      else speedScore = 10;
-    }
+    if (timeRatio >= 0.7) speedScore = 40;
+    else if (timeRatio >= 0.5) speedScore = 30;
+    else if (timeRatio >= 0.3) speedScore = 20;
+    else speedScore = 10;
 
     // ── 命中分 (40) ──
     var accuracy = this.totalClicks > 0 ? this.levelData.totalDifferences / this.totalClicks : 0;
@@ -433,8 +585,8 @@ export default class GameScene {
 
     // ── 完美通关加成 (20) ──
     var bonusScore = 0;
-    if (this._hintUsedCount === 0 && this._addTimeCount === 0) bonusScore = 20;
-    else if (this._hintUsedCount === 0 || this._addTimeCount === 0) bonusScore = 10;
+    if (this._hintUsedCount === 0) bonusScore += 10;
+    if (this._addTimeCount === 0) bonusScore += 10;
 
     this._score = speedScore + hitScore + bonusScore;
     this._speedScore = speedScore;
@@ -447,62 +599,227 @@ export default class GameScene {
     else if (this._score < 80) this._stars = 2;
     else this._stars = 3;
 
-    this._accuracy = Math.round(accuracy * 100);
-    if (won) playCompleteSound(); else playTimeUpSound();
-    if (won) saveFirstScore(this.levelId, this._score);
-    var nextId = this._getNextLevelId();
+    this._accuracy = Math.min(100, Math.round(accuracy * 100));
+    playCompleteSound();
+    saveFirstScore(this.levelId, this._score);
+    var nextId = getNextLevelId(this.levelId);
     saveProgress(this.levelId, this._stars, won, nextId);
   }
 
-  _getNextLevelId() {
-    var parts = this.levelId.split('/');
-    var chapterId = parts[0];
-    var lNum = parseInt(parts[1].replace('level-', ''), 10);
-    if (lNum >= 12) {
-      // 当前章节最后关 → 尝试解锁下一章节第一关
-      var nextChapterNum = parseInt(chapterId.replace('chapter-', ''), 10) + 1;
-      return chapterId + '/level-' + (lNum + 1);
-    }
-    return chapterId + '/level-' + (lNum + 1);
-  }
-
   _onTouch(event) {
-    if (this.isEnded || !event.touches || !event.touches.length || !this._diffsNormalized) return;
-    var touch = event.touches[0], tx = touch.clientX != null ? touch.clientX : (touch.x != null ? touch.x : 0), ty = touch.clientY != null ? touch.clientY : (touch.y != null ? touch.y : 0);
-    for (var i = 0; i < this._btns.length; i++) { var b = this._btns[i], dx = tx - b.cx, dy = ty - b.cy; if (dx * dx + dy * dy <= b.r * b.r) { if (b.id === 'back') { this._onBack(); } else if (b.id === 'timer') { this._onAddTime(); } else if (b.id === 'hint') { this._useHint(); } else if (b.id === 'sound') { toggleBgm(); } return; } }
+    if (this.isEnded || this._victoryCountdown > 0 || !event.touches || !event.touches.length || !this._diffsNormalized) return;
+    var touch = event.touches[0];
+    var touchX = touch.clientX != null ? touch.clientX : (touch.x != null ? touch.x : 0);
+    var touchY = touch.clientY != null ? touch.clientY : (touch.y != null ? touch.y : 0);
+    if (this._handleToolbarTouch(touchX, touchY)) return;
     if (!this.layout) return;
-    var L = this.layout, imgOx, imgOy;
-    if (tx >= L.top.ox && tx <= L.top.ox + L.displayW && ty >= L.top.oy && ty <= L.top.oy + L.displayH) { imgOx = L.top.ox; imgOy = L.top.oy; }
-    else if (tx >= L.bottom.ox && tx <= L.bottom.ox + L.displayW && ty >= L.bottom.oy && ty <= L.bottom.oy + L.displayH) { imgOx = L.bottom.ox; imgOy = L.bottom.oy; }
-    else return;
+
+    var imageOrigin = this._getTouchedImageOrigin(touchX, touchY);
+    if (!imageOrigin) return;
+
     this.totalClicks++;
-    var ix = (tx - imgOx) * this._coordScale, iy = (ty - imgOy) * this._coordScale, result = findHit(ix, iy, this.differences, this.foundSet);
-    if (this.totalClicks <= 3) console.log('[touch] tx=' + tx + ' ty=' + ty + ' imgOx=' + imgOx + ' imgOy=' + imgOy + ' → ix=' + Math.round(ix) + ' iy=' + Math.round(iy) + ' hit=' + result.hit);
+    var imageX = (touchX - imageOrigin.x) * this._coordScale;
+    var imageY = (touchY - imageOrigin.y) * this._coordScale;
+    var result = findHit(imageX, imageY, this.differences, this.foundSet);
+    if (this.totalClicks <= 3) {
+      console.log('[touch] x=' + Math.round(imageX) + ' y=' + Math.round(imageY) + ' hit=' + result.hit);
+    }
+
     if (result.hit) {
-      this.foundSet.add(result.diffId); vibrateShort(); playHitSound(); if (this.hintHighlightId === result.diffId) this.hintHighlightId = -1;
-      var hitDiff = null; for (var di = 0; di < this.differences.length; di++) { if (this.differences[di].id === result.diffId) { hitDiff = this.differences[di]; break; } }
-      if (hitDiff && this.layout) { var hs = this.layout.displayW / this._imgW, hx, hy; if (hitDiff.type === 'circle' && hitDiff.center) { hx = hitDiff.center.x; hy = hitDiff.center.y; } else if (hitDiff.type === 'polygon' && hitDiff.vertices) { hx = 0; hy = 0; for (var vi = 0; vi < hitDiff.vertices.length; vi++) { hx += hitDiff.vertices[vi].x; hy += hitDiff.vertices[vi].y; } hx /= hitDiff.vertices.length; hy /= hitDiff.vertices.length; } if (hx !== undefined) { this.hitHearts.push({ sx: L.top.ox + hx * hs, sy: L.top.oy + hy * hs + 8, scale: 0, age: 0 }, { sx: L.bottom.ox + hx * hs, sy: L.bottom.oy + hy * hs + 8, scale: 0, age: 0 }); } }
-      this._comboCount = this._lastHit ? this._comboCount + 1 : 1; if (this._comboCount === 1) this._comboAnim = 0; this._lastHit = true;
+      this._handleDiffHit(result.diffId);
       if (isAllFound(this.foundSet, this.levelData.totalDifferences)) {
-        this._victoryCountdown = 2000;
-        this._particles = [];
-        var emojis = ['🌸','✨','🎉','💫','🌺'];
-        for (var pi = 0; pi < 35; pi++) {
-          this._particles.push({
-            x: Math.random() * sw(), y: -20 - Math.random() * 100,
-            vx: (Math.random() - 0.5) * 6, vy: Math.random() * 3 + 1,
-            emoji: emojis[Math.floor(Math.random() * emojis.length)],
-            sz: 8 + Math.random() * 10, rot: Math.random() * Math.PI * 2,
-            vr: (Math.random() - 0.5) * 0.05,
-          });
-        }
+        this._startVictoryCountdown();
       }
-    } else { vibrateLong(); playMissSound(); this.missHearts.push({ sx: tx, sy: ty, scale: 1, age: 0, phase: 'full', splitX: 0, alpha: 1 }); this._comboCount = 0; this._lastHit = false; }
+    } else {
+      this._handleMiss(touchX, touchY);
+    }
   }
 
-  _onBack() { this._comboCount = 0; tt.offTouchStart(this._onTouch); var wi = parseInt(this.levelId.split('/')[0].replace('chapter-',''),10) - 1; GameGlobal.main.switchTo('world', { worldIdx: wi }); }
+  _handleToolbarTouch(touchX, touchY) {
+    for (var btnIndex = 0; btnIndex < this._btns.length; btnIndex++) {
+      var button = this._btns[btnIndex];
+      var dx = touchX - button.cx;
+      var dy = touchY - button.cy;
+      if (dx * dx + dy * dy > button.r * button.r) continue;
 
-  async _onAddTime() { var r = await showRewardVideoAd(); if (!r.completed) return; this.totalTime += 30; this.timeLeft += 30; this._addTimeCount++; }
+      if (button.id === 'back') this._onBack();
+      else if (button.id === 'timer') this._onAddTime();
+      else if (button.id === 'hint') this._useHint();
+      else if (button.id === 'sound') toggleBgm();
+      return true;
+    }
+    return false;
+  }
 
-  async _useHint() { var r = await showRewardVideoAd(); if (!r.completed) return; this._hintUsedCount++; var unfound = []; for (var i = 0; i < this.differences.length; i++) { if (!this.foundSet.has(this.differences[i].id)) unfound.push(this.differences[i]); } if (unfound.length) { var t = unfound[Math.floor(Math.random() * unfound.length)]; this.hintHighlightId = t.id; this.hintHighlightEnd = Date.now() + 3000; } }
+  _getTouchedImageOrigin(touchX, touchY) {
+    var layout = this.layout;
+    if (touchX >= layout.top.ox && touchX <= layout.top.ox + layout.displayW &&
+        touchY >= layout.top.oy && touchY <= layout.top.oy + layout.displayH) {
+      return { x: layout.top.ox, y: layout.top.oy };
+    }
+    if (touchX >= layout.bottom.ox && touchX <= layout.bottom.ox + layout.displayW &&
+        touchY >= layout.bottom.oy && touchY <= layout.bottom.oy + layout.displayH) {
+      return { x: layout.bottom.ox, y: layout.bottom.oy };
+    }
+    return null;
+  }
+
+  _handleDiffHit(diffId) {
+    this.foundSet.add(diffId);
+    vibrateShort();
+    playHitSound();
+    if (this.hintHighlightId === diffId) this.hintHighlightId = -1;
+    this._addHitHearts(diffId);
+    this._comboCount = this._lastHit ? this._comboCount + 1 : 1;
+    if (this._comboCount >= 2) {
+      this._comboAnim = 0;
+      this._comboHudStart = Date.now();
+    }
+    this._lastHit = true;
+  }
+
+  _addHitHearts(diffId) {
+    var hitDiff = this._findDiffById(diffId);
+    if (!hitDiff || !this.layout) return;
+
+    var center = this._getDiffCenter(hitDiff);
+    if (!center) return;
+
+    var displayScale = this.layout.displayW / this._imgW;
+    this.hitHearts.push(
+      {
+        sx: this.layout.top.ox + center.x * displayScale,
+        sy: this.layout.top.oy + center.y * displayScale + 8,
+        scale: 0,
+        age: 0,
+      },
+      {
+        sx: this.layout.bottom.ox + center.x * displayScale,
+        sy: this.layout.bottom.oy + center.y * displayScale + 8,
+        scale: 0,
+        age: 0,
+      }
+    );
+  }
+
+  _findDiffById(diffId) {
+    for (var diffIndex = 0; diffIndex < this.differences.length; diffIndex++) {
+      if (this.differences[diffIndex].id === diffId) return this.differences[diffIndex];
+    }
+    return null;
+  }
+
+  _getDiffCenter(diff) {
+    if (diff.type === 'circle' && diff.center) return { x: diff.center.x, y: diff.center.y };
+    if (diff.type !== 'polygon' || !diff.vertices || diff.vertices.length === 0) return null;
+
+    var centerX = 0;
+    var centerY = 0;
+    for (var vertexIndex = 0; vertexIndex < diff.vertices.length; vertexIndex++) {
+      centerX += diff.vertices[vertexIndex].x;
+      centerY += diff.vertices[vertexIndex].y;
+    }
+    return { x: centerX / diff.vertices.length, y: centerY / diff.vertices.length };
+  }
+
+  _startVictoryCountdown() {
+    var now = Date.now();
+    this.timeLeft = Math.max(0, this.totalTime - (now - this._startTime) / 1000);
+    this._finalTimeUsed = this.totalTime - Math.floor(this.timeLeft);
+    this._timerFrozen = true;
+    this._victoryCountdown = 2000;
+    this._particles = [];
+    var emojis = ['🌸','✨','🎉','💫','🌺'];
+    for (var particleIndex = 0; particleIndex < 35; particleIndex++) {
+      this._particles.push({
+        x: Math.random() * sw(),
+        y: -20 - Math.random() * 100,
+        vx: (Math.random() - 0.5) * 6,
+        vy: Math.random() * 3 + 1,
+        emoji: emojis[Math.floor(Math.random() * emojis.length)],
+        sz: 8 + Math.random() * 10,
+        rot: Math.random() * Math.PI * 2,
+        vr: (Math.random() - 0.5) * 0.05,
+      });
+    }
+  }
+
+  _handleMiss(touchX, touchY) {
+    vibrateLong();
+    playMissSound();
+    this.missHearts.push({
+      sx: touchX,
+      sy: touchY,
+      scale: 1,
+      age: 0,
+      phase: 'full',
+      splitX: 0,
+      alpha: 1,
+    });
+    this._comboCount = 0;
+    this._comboHudStart = 0;
+    this._lastHit = false;
+  }
+
+  _onBack() {
+    this._comboCount = 0;
+    this._comboHudStart = 0;
+    tt.offTouchStart(this._onTouch);
+    var worldIdx = parseInt(this.levelId.split('/')[0].replace('chapter-',''),10) - 1;
+    GameGlobal.main.switchTo('world', { worldIdx: worldIdx });
+  }
+
+  async _onAddTime() {
+    if (consumeTimeTicket()) {
+      this._tickets = getTickets();
+      this._grantAddTime();
+      this._showToast('加时 +30s');
+      return;
+    }
+
+    var reward = await showRewardVideoAd();
+    if (!reward.completed) return;
+    this._grantAddTime();
+  }
+
+  _grantAddTime() {
+    this.totalTime += 30;
+    this.timeLeft += 30;
+    this._addTimeCount++;
+  }
+
+  async _useHint() {
+    if (consumeHintTicket()) {
+      this._tickets = getTickets();
+      this._hintUsedCount++;
+      this._showRandomHint();
+      this._showToast('已使用提示券');
+      return;
+    }
+
+    var reward = await showRewardVideoAd();
+    if (!reward.completed) return;
+    this._hintUsedCount++;
+    this._showRandomHint();
+  }
+
+  _showRandomHint() {
+    var unfoundDiffs = [];
+    for (var diffIndex = 0; diffIndex < this.differences.length; diffIndex++) {
+      if (!this.foundSet.has(this.differences[diffIndex].id)) {
+        unfoundDiffs.push(this.differences[diffIndex]);
+      }
+    }
+    if (unfoundDiffs.length) {
+      var hintDiff = unfoundDiffs[Math.floor(Math.random() * unfoundDiffs.length)];
+      this.hintHighlightId = hintDiff.id;
+      this.hintHighlightEnd = Date.now() + 3000;
+    }
+  }
+
+  _showToast(title) {
+    if (typeof tt !== 'undefined' && tt.showToast) {
+      tt.showToast({ title: title, icon: 'none' });
+    }
+  }
 }

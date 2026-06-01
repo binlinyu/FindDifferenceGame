@@ -4,6 +4,7 @@
 
 import { baseEdge, sw, sh, clamp, C, roundRect, drawBgPaws } from '../config/theme';
 import { getProgress, saveHighScore } from '../core/platformAPI';
+import { getNextLevelId, hasNextLevel } from '../core/levelManager';
 
 export default class ResultScene {
   constructor(params) {
@@ -17,7 +18,7 @@ export default class ResultScene {
     this.accuracy = params.accuracy || 0;
     this.hintUsed = params.hintUsed || 0;
     this.addTime = params.addTime || 0;
-    this.levelId = params.levelId || 'level-001';
+    this.levelId = params.levelId || 'chapter-1/level-1';
     this.levelNum = params.levelNum || 1;
 
     this.speedScore = params.speedScore || 0;
@@ -46,9 +47,10 @@ export default class ResultScene {
 
   update() {
     if (this._animating) {
-      var now = Date.now(), dt = now - (this._lastTs || now);
+      var now = Date.now();
+      var elapsed = now - (this._lastTs || now);
       this._lastTs = now;
-      this._animT = Math.min(300, this._animT + dt);
+      this._animT = Math.min(300, this._animT + elapsed);
       if (this._animT >= 300) this._animating = false;
     }
   }
@@ -72,7 +74,7 @@ export default class ResultScene {
     // 内容高度
     var pawDecoH = 18; // 顶部爪印装饰
     var padV = 20;
-    var contentH = pawDecoH + titleSize + 16 + starSize + 14 + infoSize*4 + 14*3 + 20 + (btnH + btnGap) * 3 + padV * 2;
+    var contentH = pawDecoH + titleSize + 16 + starSize + 14 + infoSize*5 + 14*4 + 20 + (btnH + btnGap) * 3 + padV * 2;
     var cardH = Math.min(contentH, H * 0.85);
 
     // 滑入动画：卡片从屏幕底滑上
@@ -81,9 +83,9 @@ export default class ResultScene {
     if (!this._animating) {
       cardY = cardTargetY;
     } else {
-      var t2 = Math.min(1, this._animT / 300);
-      t2 = 1 - Math.pow(1 - t2, 3); // ease-out cubic
-      cardY = H + (cardTargetY - H) * t2; // H→cardTargetY
+      var slideProgress = Math.min(1, this._animT / 300);
+      slideProgress = 1 - Math.pow(1 - slideProgress, 3); // ease-out cubic
+      cardY = H + (cardTargetY - H) * slideProgress; // H→cardTargetY
     }
 
     // 投影
@@ -138,6 +140,7 @@ export default class ResultScene {
       ctx.fillStyle = C.text; ctx.font = 'bold ' + (infoSize + 4) + 'px Arial';
       ctx.fillText('🔥 综合评分 ' + this.score + ' 分', cx, cy); cy += lineGap;
       ctx.fillStyle = '#8B7B6B'; ctx.font = infoSize + 'px Arial';
+      ctx.fillText('速度 ' + this.speedScore + '  命中 ' + this.hitScore + '  加成 ' + this.bonusScore, cx, cy); cy += lineGap;
       ctx.fillText('🎯 首次评分 ' + this._firstScore + ' 分', cx, cy); cy += lineGap;
       ctx.fillText('🏆 最高评分 ' + this._bestScore + ' 分', cx, cy); cy += infoSize + 12;
     } else {
@@ -148,28 +151,34 @@ export default class ResultScene {
     // 药丸按钮
     this.buttons = [];
     var btnDefs = [];
-    var hasNext = this.levelNum < 20 && this._progress.unlockedLevel > this.levelNum;
+    this._nextLevelId = getNextLevelId(this.levelId);
+    var hasNext = hasNextLevel(this.levelId);
 
     if (this.won && hasNext) btnDefs.push({ id: 'next', label: '下一关 ▶', bg: '#FF8C7A', color: '#FFF' });
     btnDefs.push({ id: 'replay', label: '再玩一次', bg: '#C49A6C', color: '#FFF' });
     btnDefs.push({ id: 'home', label: '🏠 首页', bg: 'rgba(200,160,120,0.15)', color: '#8B7B6B' });
 
-    for (var bi = 0; bi < btnDefs.length; bi++) {
-      var d = btnDefs[bi];
-      var bx = (W - btnW) / 2, by = cy;
-      var br = btnH / 2;
-      ctx.fillStyle = d.bg;
-      ctx.beginPath(); ctx.moveTo(bx + br, by); ctx.lineTo(bx + btnW - br, by);
-      ctx.arcTo(bx + btnW, by, bx + btnW, by + br, br);
-      ctx.arcTo(bx + btnW, by + btnH, bx + btnW - br, by + btnH, br);
-      ctx.lineTo(bx + br, by + btnH);
-      ctx.arcTo(bx, by + btnH, bx, by + btnH - br, br);
-      ctx.arcTo(bx, by, bx + br, by, br); ctx.closePath(); ctx.fill();
-      ctx.fillStyle = d.color;
+    for (var buttonIndex = 0; buttonIndex < btnDefs.length; buttonIndex++) {
+      var buttonDef = btnDefs[buttonIndex];
+      var buttonX = (W - btnW) / 2;
+      var buttonY = cy;
+      var buttonRadius = btnH / 2;
+      ctx.fillStyle = buttonDef.bg;
+      ctx.beginPath();
+      ctx.moveTo(buttonX + buttonRadius, buttonY);
+      ctx.lineTo(buttonX + btnW - buttonRadius, buttonY);
+      ctx.arcTo(buttonX + btnW, buttonY, buttonX + btnW, buttonY + buttonRadius, buttonRadius);
+      ctx.arcTo(buttonX + btnW, buttonY + btnH, buttonX + btnW - buttonRadius, buttonY + btnH, buttonRadius);
+      ctx.lineTo(buttonX + buttonRadius, buttonY + btnH);
+      ctx.arcTo(buttonX, buttonY + btnH, buttonX, buttonY + btnH - buttonRadius, buttonRadius);
+      ctx.arcTo(buttonX, buttonY, buttonX + buttonRadius, buttonY, buttonRadius);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = buttonDef.color;
       ctx.font = 'bold ' + clamp(Math.round(B * 0.028), 13, 17) + 'px Arial';
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(d.label, cx, by + btnH / 2);
-      this.buttons.push({ id: d.id, x: bx, y: by, w: btnW, h: btnH });
+      ctx.fillText(buttonDef.label, cx, buttonY + btnH / 2);
+      this.buttons.push({ id: buttonDef.id, x: buttonX, y: buttonY, w: btnW, h: btnH });
       cy += btnH + btnGap;
     }
   }
@@ -186,7 +195,10 @@ export default class ResultScene {
       if (tx >= btn.x && tx <= btn.x + btn.w && ty >= btn.y && ty <= btn.y + btn.h) {
         tt.offTouchStart(this._onTouch);
         if (btn.id === 'replay') GameGlobal.main.switchTo('game', { levelId: this.levelId, levelNum: this.levelNum });
-        else if (btn.id === 'next') { var nn = this.levelNum + 1; GameGlobal.main.switchTo('game', { levelId: 'level-' + String(nn).padStart(3, '0'), levelNum: nn }); }
+        else if (btn.id === 'next' && this._nextLevelId) {
+          var nextLevelNum = parseInt(this._nextLevelId.split('/')[1].replace('level-', ''), 10);
+          GameGlobal.main.switchTo('game', { levelId: this._nextLevelId, levelNum: nextLevelNum });
+        }
         else if (btn.id === 'home') GameGlobal.main.switchTo('home');
         return;
       }

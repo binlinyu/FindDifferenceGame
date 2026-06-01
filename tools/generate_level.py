@@ -218,18 +218,18 @@ def generate(level_id, fill_max=0.2):
         with open(existing_js, "r", encoding="utf-8") as f:
             js = f.read()
         m = re.search(r"differencesEncrypted:\s*'([^']*)'", js)
-        if m and m.group(1) and m.group(1) != "PLACEHOLDER":
+        if m and m.group(1):
             js_updates["differencesEncrypted"] = m.group(1)
             print(f"  ℹ differencesEncrypted 已有密文，保持不变")
         else:
-            js_updates["differencesEncrypted"] = "PLACEHOLDER"
+            js_updates["differencesEncrypted"] = ""
     else:
-        js_updates["differencesEncrypted"] = "PLACEHOLDER"
+        js_updates["differencesEncrypted"] = ""
 
     update_level_js(level_id, js_updates)
     print(f"✓ 关卡文件: src/data/levels/{level_id}.js")
-    if js_updates.get("differencesEncrypted") == "PLACEHOLDER":
-        print(f"  (differencesEncrypted 为 PLACEHOLDER，运行加密脚本后替换)")
+    if not js_updates.get("differencesEncrypted"):
+        print(f"  (differencesEncrypted 为空，运行加密脚本后替换)")
 
     # 用 altered.jpg 重新生成标注图（基于检测坐标画圈，去掉你原来画的圈）
     altered_path = os.path.join(IMAGES_DIR, level_id, "altered.jpg")

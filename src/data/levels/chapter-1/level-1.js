@@ -2,7 +2,7 @@ export default {
   id: 'chapter-1/level-1',
   name: '春日花园',
   difficulty: 1,
-  timeLimit: 20,
+  timeLimit: 90,
   hintCount: 1,
 
   images: {

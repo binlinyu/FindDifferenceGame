@@ -50,7 +50,7 @@ body{background:#1a1a2e;color:#eee;font-family:'Segoe UI',sans-serif;height:100v
 <div id="main">
   <div id="row-top">
     <div class="panel" id="panel-orig"><div class="label">original</div><img id="imgOrig"></div>
-    <div class="panel" id="panel-marked"><div class="label">altered_marked</div><img id="imgMarked"></div>
+    <div class="panel" id="panel-marked"><div class="label">altered_marked（可选参考）</div><img id="imgMarked"></div>
   </div>
   <div id="row-bottom">
     <div class="panel" id="panel-altered"><div class="label">altered — 在此拖拽画框</div><canvas id="canvas"></canvas></div>
@@ -59,51 +59,137 @@ body{background:#1a1a2e;color:#eee;font-family:'Segoe UI',sans-serif;height:100v
 <div id="log"></div>
 
 <script>
-const canvas=document.getElementById('canvas'),ctx=canvas.getContext('2d');
-const imgOrig=document.getElementById('imgOrig'),imgMarked=document.getElementById('imgMarked');
-const chapterSelect=document.getElementById('chapterSelect'),levelSelect=document.getElementById('levelSelect'),logEl=document.getElementById('log'),infoEl=document.getElementById('info');
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const imgOrig = document.getElementById('imgOrig');
+const imgMarked = document.getElementById('imgMarked');
+const chapterSelect = document.getElementById('chapterSelect');
+const levelSelect = document.getElementById('levelSelect');
+const logEl = document.getElementById('log');
+const infoEl = document.getElementById('info');
 
-let imgAltered=null,imgW=0,imgH=0,dispW=0,dispH=0;
-let rects=[],dragging=false,dragStart=null;
-let offsetX=0,offsetY=0;
-let existingMeta={name:'待填写',difficulty:1,timeLimit:100,hintCount:1,images:{original:'',altered:''}};
+let imgAltered = null;
+let imgW = 0;
+let imgH = 0;
+let dispW = 0;
+let dispH = 0;
+let rects = [];
+let dragging = false;
+let dragStart = null;
+let offsetX = 0;
+let offsetY = 0;
+let existingMeta = { name: '待填写', difficulty: 1, timeLimit: 100, hintCount: 1 };
 
-function log(m){logEl.textContent=m;logEl.scrollTop=logEl.scrollHeight}
+function log(message) {
+  logEl.textContent = message;
+  logEl.scrollTop = logEl.scrollHeight;
+}
 
 // ═══════════════════════════════════════════
 // 加载
 // ═══════════════════════════════════════════
-function getLid(){return chapterSelect.value+'/level-'+levelSelect.value;}
-function getBase(){return '/assets/images/levels/'+getLid();}
-function resetMeta(){existingMeta={name:'待填写',difficulty:1,timeLimit:100,hintCount:1,images:{original:'',altered:''}};}
-function loadImg(url,imgEl){return new Promise(resolve=>{const timer=setTimeout(()=>resolve(null),5000);imgEl.onload=()=>{clearTimeout(timer);resolve(imgEl)};imgEl.onerror=()=>{clearTimeout(timer);resolve(null)};imgEl.src=url})}
-function loadImageObject(url){return new Promise(resolve=>{const i=new Image();const timer=setTimeout(()=>resolve(null),5000);i.onload=()=>{clearTimeout(timer);resolve(i)};i.onerror=()=>{clearTimeout(timer);resolve(null)};i.src=url})}
+function getLid() {
+  return chapterSelect.value + '/level-' + levelSelect.value;
+}
+
+function getBase() {
+  return '/assets/images/levels/' + getLid();
+}
+
+function getChapterBase() {
+  return '/assets/images/levels/' + chapterSelect.value;
+}
+
+function getLevelNum() {
+  return parseInt(levelSelect.value, 10);
+}
+
+function resetMeta() {
+  existingMeta = { name: '待填写', difficulty: 1, timeLimit: 100, hintCount: 1 };
+}
+
+function clearImage(imgEl) {
+  imgEl.removeAttribute('src');
+}
+
+function loadImg(url, imgEl) {
+  return new Promise(resolve => {
+    const timer = setTimeout(() => resolve(null), 5000);
+    imgEl.onload = () => {
+      clearTimeout(timer);
+      resolve(imgEl);
+    };
+    imgEl.onerror = () => {
+      clearTimeout(timer);
+      clearImage(imgEl);
+      resolve(null);
+    };
+    imgEl.src = url;
+  });
+}
+
+function loadImageObject(url) {
+  return new Promise(resolve => {
+    const image = new Image();
+    const timer = setTimeout(() => resolve(null), 5000);
+    image.onload = () => {
+      clearTimeout(timer);
+      resolve(image);
+    };
+    image.onerror = () => {
+      clearTimeout(timer);
+      resolve(null);
+    };
+    image.src = url;
+  });
+}
 
 async function loadLevel(){
   resetMeta();
-  const lid=getLid(),imgPath=getBase();
-  log(`加载 ${lid}...`);infoEl.textContent='';
-  rects=[];
+  const lid = getLid();
+  const imgPath = getBase();
+  const chapterPath = getChapterBase();
+  const levelNum = getLevelNum();
+  log(`加载 ${lid}...`);
+  infoEl.textContent = '';
+  rects = [];
 
-  // original / altered 使用 chapter-x/level-y 路径；marked 仍保留旧的 /12/12/n-3 路径
-  await loadImg(imgPath + '/original.jpg',imgOrig);
-  const nn=parseInt(levelSelect.value);
-  let marked=await loadImg(`/assets/images/12/12/${nn}-3.jpg`,imgMarked);
-  if(!marked) marked=await loadImg(`/assets/images/12/12/${nn}-3.png`,imgMarked);
-  const altered=await loadImageObject(imgPath + '/altered.jpg');
-  if(!altered){log('❌ 未找到 altered.jpg');return}
-  imgAltered=altered;imgW=altered.naturalWidth;imgH=altered.naturalHeight;
+  let original = await loadImg(`${chapterPath}/${levelNum}-1.jpg`, imgOrig);
+  if (!original) original = await loadImg(imgPath + '/original.jpg', imgOrig);
+  let marked = await loadImg(`${chapterPath}/${levelNum}-3.jpg`, imgMarked);
+  if (!marked) marked = await loadImg(`${chapterPath}/${levelNum}-3.png`, imgMarked);
+  if (!marked) marked = await loadImg(imgPath + '/altered_marked.jpg', imgMarked);
+  if (!marked) marked = await loadImg(imgPath + '/altered_marked.png', imgMarked);
+  let altered = await loadImageObject(`${chapterPath}/${levelNum}-2.jpg`);
+  if (!altered) altered = await loadImageObject(imgPath + '/altered.jpg');
+  if (!altered) {
+    log('❌ 未找到 altered.jpg');
+    return;
+  }
+  imgAltered = altered;
+  imgW = altered.naturalWidth;
+  imgH = altered.naturalHeight;
 
   // 读现有 JS 保留元数据
-  try{const r=await fetch(`/src/data/levels/${lid}.js`);if(r.ok){const t=await r.text();
-    const m=t.match(/name:\s*['"`]([^'"`]*)['"`]/);if(m)existingMeta.name=m[1];
-    const d=t.match(/difficulty:\s*(\d+)/);if(d)existingMeta.difficulty=parseInt(d[1]);
-    const tl=t.match(/timeLimit:\s*(\d+)/);if(tl)existingMeta.timeLimit=parseInt(tl[1]);
-    const hc=t.match(/hintCount:\s*(\d+)/);if(hc)existingMeta.hintCount=parseInt(hc[1]);
-  }}catch(_){}
+  try {
+    const response = await fetch(`/src/data/levels/${lid}.js`);
+    if (response.ok) {
+      const text = await response.text();
+      const nameMatch = text.match(/name:\s*['"`]([^'"`]*)['"`]/);
+      const difficultyMatch = text.match(/difficulty:\s*(\d+)/);
+      const timeLimitMatch = text.match(/timeLimit:\s*(\d+)/);
+      const hintCountMatch = text.match(/hintCount:\s*(\d+)/);
+      if (nameMatch) existingMeta.name = nameMatch[1];
+      if (difficultyMatch) existingMeta.difficulty = parseInt(difficultyMatch[1], 10);
+      if (timeLimitMatch) existingMeta.timeLimit = parseInt(timeLimitMatch[1], 10);
+      if (hintCountMatch) existingMeta.hintCount = parseInt(hintCountMatch[1], 10);
+    }
+  } catch (_) {}
 
-  fitCanvas();draw();log(`✓ ${lid} — ${imgW}×${imgH} | ${existingMeta.name}`);
-  infoEl.textContent=`${rects.length} 个差异`;
+  fitCanvas();
+  draw();
+  log(`✓ ${lid} — ${imgW}×${imgH} | ${existingMeta.name}${marked ? '' : ' | 无参考标注图'}`);
+  infoEl.textContent = `${rects.length} 个差异`;
 }
 
 chapterSelect.addEventListener('change',()=>loadLevel());
@@ -114,62 +200,281 @@ loadLevel();
 // 画布 & 框
 // ═══════════════════════════════════════════
 function fitCanvas(){
-  const panel=document.getElementById('panel-altered');
-  const mw=panel.clientWidth,mh=panel.clientHeight;
-  canvas.width=mw;canvas.height=mh;
-  const scale=mh/imgH;
-  dispW=Math.round(imgW*scale);dispH=Math.round(imgH*scale);
-  offsetX=Math.max(0,(mw-dispW)/2);offsetY=0;
+  const panel = document.getElementById('panel-altered');
+  const panelW = panel.clientWidth;
+  const panelH = panel.clientHeight;
+  canvas.width = panelW;
+  canvas.height = panelH;
+
+  const scale = panelH / imgH;
+  dispW = Math.round(imgW * scale);
+  dispH = Math.round(imgH * scale);
+  offsetX = Math.max(0, (panelW - dispW) / 2);
+  offsetY = 0;
 }
-function toImg(mx,my){return{x:Math.round((mx-offsetX)/dispW*imgW),y:Math.round((my-offsetY)/dispH*imgH)}}
+
+function toImg(canvasX, canvasY) {
+  return {
+    x: Math.round((canvasX - offsetX) / dispW * imgW),
+    y: Math.round((canvasY - offsetY) / dispH * imgH),
+  };
+}
+
+function getCanvasPoint(event) {
+  const bounds = canvas.getBoundingClientRect();
+  return toImg(event.clientX - bounds.left, event.clientY - bounds.top);
+}
+
+function imgRectToCanvas(rect) {
+  const scaleX = dispW / imgW;
+  const scaleY = dispH / imgH;
+  return {
+    x1: offsetX + rect.x1 * scaleX,
+    y1: offsetY + rect.y1 * scaleY,
+    x2: offsetX + rect.x2 * scaleX,
+    y2: offsetY + rect.y2 * scaleY,
+  };
+}
+
+function drawRect(rect, index) {
+  const canvasRect = imgRectToCanvas(rect);
+  const w = canvasRect.x2 - canvasRect.x1;
+  const h = canvasRect.y2 - canvasRect.y1;
+  ctx.strokeStyle = '#ff3355';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(canvasRect.x1, canvasRect.y1, w, h);
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(canvasRect.x1 - 2, canvasRect.y1 - 2, w + 4, h + 4);
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(canvasRect.x1 + 3, canvasRect.y1 + 3, 18, 14);
+  ctx.fillStyle = '#d00';
+  ctx.font = 'bold 11px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText(index + 1, canvasRect.x1 + 12, canvasRect.y1 + 13);
+}
+
 function draw(){
-  ctx.clearRect(0,0,canvas.width,canvas.height);
-  if(imgAltered)ctx.drawImage(imgAltered,offsetX,offsetY,dispW,dispH);
-  const sx=dispW/imgW,sy=dispH/imgH;
-  rects.forEach((r,i)=>{
-    const x1=offsetX+r.x1*sx,y1=offsetY+r.y1*sy,x2=offsetX+r.x2*sx,y2=offsetY+r.y2*sy;
-    ctx.strokeStyle='#ff3355';ctx.lineWidth=3;ctx.strokeRect(x1,y1,x2-x1,y2-y1);
-    ctx.strokeStyle='#fff';ctx.lineWidth=1;ctx.strokeRect(x1-2,y1-2,x2-x1+4,y2-y1+4);
-    ctx.fillStyle='#fff';ctx.fillRect(x1+3,y1+3,18,14);
-    ctx.fillStyle='#d00';ctx.font='bold 11px monospace';ctx.textAlign='center';ctx.fillText(i+1,x1+12,y1+13);
-  });
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  if (imgAltered) ctx.drawImage(imgAltered, offsetX, offsetY, dispW, dispH);
+  rects.forEach(drawRect);
 }
-canvas.addEventListener('mousedown',e=>{if(!imgAltered)return;const r=canvas.getBoundingClientRect();dragStart=toImg(e.clientX-r.left,e.clientY-r.top);dragging=true})
-canvas.addEventListener('mousemove',e=>{if(!dragging||!imgAltered)return;const r=canvas.getBoundingClientRect(),p=toImg(e.clientX-r.left,e.clientY-r.top);draw();ctx.strokeStyle='#ff3355';ctx.lineWidth=2;ctx.setLineDash([4,4]);ctx.strokeRect(offsetX+dragStart.x*dispW/imgW,offsetY+dragStart.y*dispH/imgH,(p.x-dragStart.x)*dispW/imgW,(p.y-dragStart.y)*dispH/imgH);ctx.setLineDash([])})
-canvas.addEventListener('mouseup',e=>{if(!dragging||!imgAltered)return;dragging=false;const r=canvas.getBoundingClientRect(),p=toImg(e.clientX-r.left,e.clientY-r.top);const b={x1:Math.min(dragStart.x,p.x),y1:Math.min(dragStart.y,p.y),x2:Math.max(dragStart.x,p.x),y2:Math.max(dragStart.y,p.y)};if(Math.abs(b.x2-b.x1)<8||Math.abs(b.y2-b.y1)<8)return;rects.push(b);draw();infoEl.textContent=`${rects.length} 个差异`})
-document.getElementById('btnUndo').addEventListener('click',()=>{if(rects.length){rects.pop();draw();infoEl.textContent=`${rects.length} 个差异`}})
-document.getElementById('btnClear').addEventListener('click',()=>{rects=[];draw();infoEl.textContent='0 个差异'})
-window.addEventListener('resize',()=>{if(imgAltered){fitCanvas();draw()}})
+
+function drawDragPreview(point) {
+  const preview = imgRectToCanvas({
+    x1: dragStart.x,
+    y1: dragStart.y,
+    x2: point.x,
+    y2: point.y,
+  });
+  ctx.strokeStyle = '#ff3355';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([4, 4]);
+  ctx.strokeRect(preview.x1, preview.y1, preview.x2 - preview.x1, preview.y2 - preview.y1);
+  ctx.setLineDash([]);
+}
+
+canvas.addEventListener('mousedown', event => {
+  if (!imgAltered) return;
+  dragStart = getCanvasPoint(event);
+  dragging = true;
+});
+
+canvas.addEventListener('mousemove', event => {
+  if (!dragging || !imgAltered) return;
+  const point = getCanvasPoint(event);
+  draw();
+  drawDragPreview(point);
+});
+
+canvas.addEventListener('mouseup', event => {
+  if (!dragging || !imgAltered) return;
+  dragging = false;
+  const point = getCanvasPoint(event);
+  const rect = {
+    x1: Math.min(dragStart.x, point.x),
+    y1: Math.min(dragStart.y, point.y),
+    x2: Math.max(dragStart.x, point.x),
+    y2: Math.max(dragStart.y, point.y),
+  };
+  if (Math.abs(rect.x2 - rect.x1) < 8 || Math.abs(rect.y2 - rect.y1) < 8) return;
+  rects.push(rect);
+  draw();
+  infoEl.textContent = `${rects.length} 个差异`;
+});
+
+document.getElementById('btnUndo').addEventListener('click', () => {
+  if (!rects.length) return;
+  rects.pop();
+  draw();
+  infoEl.textContent = `${rects.length} 个差异`;
+});
+
+document.getElementById('btnClear').addEventListener('click', () => {
+  rects = [];
+  draw();
+  infoEl.textContent = '0 个差异';
+});
+
+window.addEventListener('resize', () => {
+  if (!imgAltered) return;
+  fitCanvas();
+  draw();
+});
 
 // ═══════════════════════════════════════════
 // 加密
 // ═══════════════════════════════════════════
-const PASS='a3f97c2e1b4d8e6f',SALT='fd-game-salt',ITERS=10000,MAX_C=65536,VER=1;
-function b64(b){let s='';new Uint8Array(b).forEach(v=>s+=String.fromCharCode(v));return btoa(s)}
-async function pbkdf2(){const e=new TextEncoder(),km=await crypto.subtle.importKey('raw',e.encode(PASS),'PBKDF2',false,['deriveKey']);return crypto.subtle.deriveKey({name:'PBKDF2',salt:e.encode(SALT),iterations:ITERS,hash:'SHA-256'},km,{name:'AES-CBC',length:128},false,['encrypt'])}
-async function dOff(seed,axis){const e=new TextEncoder(),k=await crypto.subtle.importKey('raw',e.encode(seed),{name:'HMAC',hash:'SHA-256'},false,['sign']),s=await crypto.subtle.sign('HMAC',k,e.encode(axis)),b=new Uint8Array(s);return(b[0]<<8)|b[1]}
-async function encrypt(diffs){const seed=Math.floor(Math.random()*4294967296),offs=String(seed),ox=await dOff(offs,'x'),oy=await dOff(offs,'y');const sd=diffs.map(d=>{const s={id:d.id,type:d.type};if(d.type==='circle'){s.center={x:(d.center.x+ox)%MAX_C,y:(d.center.y+oy)%MAX_C};s.radius=d.radius}else{s.vertices=d.vertices.map(v=>({x:(v.x+ox)%MAX_C,y:(v.y+oy)%MAX_C}))}return s});const p=new TextEncoder().encode(JSON.stringify(sd)),k=await pbkdf2(),iv=crypto.getRandomValues(new Uint8Array(16)),ct=await crypto.subtle.encrypt({name:'AES-CBC',iv},k,p);return JSON.stringify({ciphertext:b64(ct),iv:b64(iv),offsetSeed:offs,version:VER})}
+const PASS = 'a3f97c2e1b4d8e6f';
+const SALT = 'fd-game-salt';
+const ITERS = 10000;
+const MAX_COORD = 65536;
+const ENCRYPT_VERSION = 1;
+
+function toBase64(buffer) {
+  let binary = '';
+  new Uint8Array(buffer).forEach(value => {
+    binary += String.fromCharCode(value);
+  });
+  return btoa(binary);
+}
+
+async function deriveAesKey() {
+  const encoder = new TextEncoder();
+  const keyMaterial = await crypto.subtle.importKey('raw', encoder.encode(PASS), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt: encoder.encode(SALT), iterations: ITERS, hash: 'SHA-256' },
+    keyMaterial,
+    { name: 'AES-CBC', length: 128 },
+    false,
+    ['encrypt']
+  );
+}
+
+async function deriveOffset(seed, axis) {
+  const encoder = new TextEncoder();
+  const hmacKey = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(seed),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const signature = await crypto.subtle.sign('HMAC', hmacKey, encoder.encode(axis));
+  const bytes = new Uint8Array(signature);
+  return (bytes[0] << 8) | bytes[1];
+}
+
+function shiftDiff(diff, offsetX, offsetY) {
+  const shifted = { id: diff.id, type: diff.type };
+  if (diff.type === 'circle') {
+    shifted.center = {
+      x: (diff.center.x + offsetX) % MAX_COORD,
+      y: (diff.center.y + offsetY) % MAX_COORD,
+    };
+    shifted.radius = diff.radius;
+  } else {
+    shifted.vertices = diff.vertices.map(vertex => ({
+      x: (vertex.x + offsetX) % MAX_COORD,
+      y: (vertex.y + offsetY) % MAX_COORD,
+    }));
+  }
+  return shifted;
+}
+
+async function encrypt(diffs) {
+  const offsetSeed = String(Math.floor(Math.random() * 4294967296));
+  const offsetX = await deriveOffset(offsetSeed, 'x');
+  const offsetY = await deriveOffset(offsetSeed, 'y');
+  const shiftedDiffs = diffs.map(diff => shiftDiff(diff, offsetX, offsetY));
+  const payload = new TextEncoder().encode(JSON.stringify(shiftedDiffs));
+  const key = await deriveAesKey();
+  const iv = crypto.getRandomValues(new Uint8Array(16));
+  const ciphertext = await crypto.subtle.encrypt({ name: 'AES-CBC', iv }, key, payload);
+  return JSON.stringify({
+    ciphertext: toBase64(ciphertext),
+    iv: toBase64(iv),
+    offsetSeed: offsetSeed,
+    version: ENCRYPT_VERSION,
+  });
+}
+
+async function commitLevelAssets(lid) {
+  const response = await fetch('/api/commit-level-assets', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      chapterId: chapterSelect.value,
+      levelNum: getLevelNum(),
+    }),
+  });
+  const result = await response.json();
+  if (!result.ok) {
+    log(`⚠ 图片归档跳过: ${result.error || lid}`);
+  }
+  return result;
+}
 
 // ═══════════════════════════════════════════
 // 生成
 // ═══════════════════════════════════════════
-document.getElementById('btnGen').addEventListener('click',async()=>{
-  if(rects.length===0){log('❌ 请先在 altered 上拖拽框出差异');return}
-  const lid=getLid();
+document.getElementById('btnGen').addEventListener('click', async () => {
+  if (rects.length === 0) {
+    log('❌ 请先在 altered 上拖拽框出差异');
+    return;
+  }
+  const lid = getLid();
   // ★ 归一化为百分比坐标（0-10000 整数空间），与分辨率无关
-  const diffs=rects.map((r,i)=>({id:i+1,type:'polygon',vertices:[{x:Math.round(r.x1/imgW*10000),y:Math.round(r.y1/imgH*10000)},{x:Math.round(r.x2/imgW*10000),y:Math.round(r.y1/imgH*10000)},{x:Math.round(r.x2/imgW*10000),y:Math.round(r.y2/imgH*10000)},{x:Math.round(r.x1/imgW*10000),y:Math.round(r.y2/imgH*10000)}]}));
+  const diffs = rects.map((rect, index) => ({
+    id: index + 1,
+    type: 'polygon',
+    vertices: [
+      { x: Math.round(rect.x1 / imgW * 10000), y: Math.round(rect.y1 / imgH * 10000) },
+      { x: Math.round(rect.x2 / imgW * 10000), y: Math.round(rect.y1 / imgH * 10000) },
+      { x: Math.round(rect.x2 / imgW * 10000), y: Math.round(rect.y2 / imgH * 10000) },
+      { x: Math.round(rect.x1 / imgW * 10000), y: Math.round(rect.y2 / imgH * 10000) },
+    ],
+  }));
   log(`⚡ 加密 ${lid} — ${diffs.length} 个差异（百分比坐标）...`);
   let enc;
-  try{enc=await encrypt(diffs)}catch(e){log(`❌ 加密失败: ${e}`);return}
+  try {
+    enc = await encrypt(diffs);
+  } catch (e) {
+    log(`❌ 加密失败: ${e}`);
+    return;
+  }
+  await commitLevelAssets(lid);
 
-  const m=existingMeta;
-  const js=`export default {\n  id: '${lid}',\n  name: '${m.name}',\n  difficulty: ${m.difficulty},\n  timeLimit: ${m.timeLimit},\n  hintCount: ${m.hintCount},\n\n  images: {\n    original: '${lid}/original.jpg',\n    altered: '${lid}/altered.jpg',\n  },\n\n  differencesEncrypted: '${enc.replace(/'/g,"\\'")}',\n  totalDifferences: ${diffs.length},\n};\n`;
+  const meta = existingMeta;
+  const escapedEncrypted = enc.replace(/'/g, "\\'");
+  const js = `export default {
+  id: '${lid}',
+  name: '${meta.name}',
+  difficulty: ${meta.difficulty},
+  timeLimit: ${meta.timeLimit},
+  hintCount: ${meta.hintCount},
 
-  try{
-    const r=await fetch(`/src/data/levels/${lid}.js`,{method:'PUT',body:js});
-    if(r.ok){log(`✅ ${lid}.js 已写入 — ${diffs.length} 个差异`);infoEl.textContent=`✅ ${diffs.length} 个差异已生成`}
-    else{log(`❌ 写入失败: ${r.status}`)}
-  }catch(e){log(`❌ 网络错误: ${e}`)}
+  images: {
+    original: '${lid}/original.jpg',
+    altered: '${lid}/altered.jpg',
+  },
+
+  differencesEncrypted: '${escapedEncrypted}',
+  totalDifferences: ${diffs.length},
+};
+`;
+
+  try {
+    const response = await fetch(`/src/data/levels/${lid}.js`, { method: 'PUT', body: js });
+    if (response.ok) {
+      log(`✅ ${lid}.js 已写入 — ${diffs.length} 个差异`);
+      infoEl.textContent = `✅ ${diffs.length} 个差异已生成`;
+    } else {
+      log(`❌ 写入失败: ${response.status}`);
+    }
+  } catch (e) {
+    log(`❌ 网络错误: ${e}`);
+  }
 });
 </script>
 </body>

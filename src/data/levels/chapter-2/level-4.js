@@ -2,7 +2,7 @@ export default {
   id: 'chapter-2/level-4',
   name: '玉米迷宫的',
   difficulty: 2,
-  timeLimit: 91,
+  timeLimit: 60,
   hintCount: 3,
 
   images: {

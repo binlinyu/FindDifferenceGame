@@ -2,7 +2,7 @@ export default {
   id: 'chapter-3/level-12',
   name: '礼物在哪儿',
   difficulty: 3,
-  timeLimit: 65,
+  timeLimit: 60,
   hintCount: 1,
 
   images: {

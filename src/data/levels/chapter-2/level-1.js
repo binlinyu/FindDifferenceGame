@@ -2,7 +2,7 @@ export default {
   id: 'chapter-2/level-1',
   name: '番茄小农夫',
   difficulty: 2,
-  timeLimit: 100,
+  timeLimit: 60,
   hintCount: 4,
 
   images: {

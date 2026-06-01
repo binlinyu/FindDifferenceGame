@@ -2,7 +2,7 @@ export default {
   id: 'chapter-1/level-3',
   name: '秋叶小径',
   difficulty: 1,
-  timeLimit: 110,
+  timeLimit: 60,
   hintCount: 4,
 
   images: { original: 'chapter-1/level-3/original.jpg', altered: 'chapter-1/level-3/altered.jpg' },
